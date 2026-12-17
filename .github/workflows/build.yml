@@ -12,11 +12,10 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK
-        run: sdkmanager "ndk;27.2.12479018"
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
 
       - name: Get AML headers and logger source
         run: |
@@ -27,9 +26,7 @@ jobs:
 
       - name: Build ARM32 and ARM64
         run: |
-          export NDK_PROJECT_PATH="$GITHUB_WORKSPACE"
-          export NDK_APPLICATION_MK="$GITHUB_WORKSPACE/Application.mk"
-          "$ANDROID_HOME/ndk/27.2.12479018/ndk-build"             NDK_PROJECT_PATH="$GITHUB_WORKSPACE"             APP_BUILD_SCRIPT="$GITHUB_WORKSPACE/Android.mk"             NDK_APPLICATION_MK="$GITHUB_WORKSPACE/Application.mk"             NDK_LIBS_OUT="$GITHUB_WORKSPACE/output"
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk APP_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
 
       - name: Upload compiled libraries
         uses: actions/upload-artifact@v4
