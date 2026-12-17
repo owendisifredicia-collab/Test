@@ -85,7 +85,7 @@ bool SpawnOne(const Hub& hub, unsigned int now) {
         if (Command< IS_POINT_ON_SCREEN >(x, y, z + 1.0f, 0)) continue;
         const int model = kModels[std::rand() % (sizeof(kModels) / sizeof(kModels[0]))];
         int ref = -1;
-        Command< CREATE_CHAR >(PED_TYPE_CIVMALE, model, x, y, z, &ref);
+        Command< CREATE_CHAR >(static_cast<int>(PED_TYPE_CIVMALE), model, x, y, z, &ref);
         CPed* ped = ref >= 0 ? CPools::GetPed(ref) : nullptr;
         if (!ped || !ped->IsAlive()) continue;
         Command< SET_CHAR_HEADING >(ref, static_cast<float>(std::rand() % 360));
