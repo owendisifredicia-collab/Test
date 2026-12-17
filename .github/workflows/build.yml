@@ -1,22 +1,18 @@
-name: Build Engine Debug
-
+name: Build Living City AML
 on:
   push:
     branches: [ "main" ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
-
       - name: Set up Android NDK
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r27d
-
       - name: Get AML headers and logger source
         run: |
           git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
@@ -24,14 +20,16 @@ jobs:
           cp -R /tmp/aml/mod include/
           cp /tmp/aml/mod/logger.cpp mod/logger.cpp
           cp /tmp/aml/mod/logger.h mod/logger.h
-
-      - name: Build ARM32 and ARM64
+      - name: Get GTA SA 2.10 ARM64 plugin SDK headers
+        run: |
+          git clone --depth 1 https://github.com/DimNih/Realism-Action-GTASA.git /tmp/psdk
+          cp -R /tmp/psdk/aml-psdk ./aml-psdk
+      - name: Build ARM64 plugins
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
-
       - name: Upload compiled libraries
         uses: actions/upload-artifact@v4
         with:
-          name: EngineDebug-AML
+          name: LivingCity-AML-ARM64
           path: output/
           if-no-files-found: error
