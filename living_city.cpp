@@ -5,6 +5,7 @@
 #include <aml-psdk/game_sa/engine/World.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Ped.h>
+#include <aml-psdk/game_sa/enum/PedEnums.h>
 #include <aml-psdk/game_sa/other/Pools.h>
 #include <aml-psdk/game_sa/utils/OpcodeCaller.h>
 #include <cmath>
