@@ -23,6 +23,7 @@ jobs:
           mkdir -p include mod
           cp -R /tmp/aml/mod include/
           cp /tmp/aml/mod/logger.cpp mod/logger.cpp
+          cp /tmp/aml/mod/logger.h mod/logger.h
 
       - name: Build ARM32 and ARM64
         run: |
