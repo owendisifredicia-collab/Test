@@ -22,8 +22,8 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
           mkdir -p include mod
-          cp -R /tmp/aml/include/mod include/
-          cp /tmp/aml/template_of_mod/mod/logger.cpp mod/logger.cpp
+          cp -R /tmp/aml/mod include/
+          cp /tmp/aml/mod/logger.cpp mod/logger.cpp
 
       - name: Build ARM32 and ARM64
         run: |
