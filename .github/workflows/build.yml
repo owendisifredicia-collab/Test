@@ -1,0 +1,39 @@
+name: Build Engine Debug
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Get AML headers and logger source
+        run: |
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
+          mkdir -p include mod
+          cp -R /tmp/aml/include/mod include/
+          cp /tmp/aml/template_of_mod/mod/logger.cpp mod/logger.cpp
+
+      - name: Build ARM32 and ARM64
+        run: |
+          export NDK_PROJECT_PATH="$GITHUB_WORKSPACE"
+          export NDK_APPLICATION_MK="$GITHUB_WORKSPACE/Application.mk"
+          "$ANDROID_HOME/ndk/27.2.12479018/ndk-build"             NDK_PROJECT_PATH="$GITHUB_WORKSPACE"             APP_BUILD_SCRIPT="$GITHUB_WORKSPACE/Android.mk"             NDK_APPLICATION_MK="$GITHUB_WORKSPACE/Application.mk"             NDK_LIBS_OUT="$GITHUB_WORKSPACE/output"
+
+      - name: Upload compiled libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: EngineDebug-AML
+          path: output/
+          if-no-files-found: error
