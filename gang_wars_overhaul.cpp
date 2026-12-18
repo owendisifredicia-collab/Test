@@ -719,7 +719,8 @@ namespace {
             RetargetGroveAttackSquad();
             const int groveAlive = CountLivingGroveAttackPeds();
             const int enemyAlive = CountEnemyPedsInGroveBattle();
-            if (g_groveBattleInitialEnemyPedCount > 0 && enemyAlive == 0 && groveAlive > 0) {
+            if (g_groveBattleEnemyPedCount >= g_groveBattleEnemyPedTargetCount &&
+                g_groveBattleInitialEnemyPedCount > 0 && enemyAlive == 0 && groveAlive > 0) {
                 logger->Info("Grove scripted battle won: all spawned defenders eliminated in %.8s.", g_groveBattleZone->m_szLabel);
                 ResolveGroveAttackVictory();
                 ResetGroveAttackState();
