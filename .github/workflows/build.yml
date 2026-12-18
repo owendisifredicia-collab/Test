@@ -25,8 +25,9 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/DimNih/Realism-Action-GTASA.git /tmp/psdk
           cp -R /tmp/psdk/aml-psdk ./aml-psdk
-          mkdir -p aml-psdk/game_sa/engine
+          mkdir -p aml-psdk/game_sa/engine aml-psdk/game_sa/enum
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/engine/Zones.h -o aml-psdk/game_sa/engine/Zones.h
+          curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/enum/LevelName.h -o aml-psdk/game_sa/enum/LevelName.h
       - name: Build ARM64 plugin
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
