@@ -423,6 +423,123 @@ namespace {
         CTheZones::FillZonesWithGangColours(false);
     }
 
+    bool IsEnemyPedInGroveBattle(CPed* ped) {
+        if (!ped || ped->GetHealth() <= 0.0f) return false;
+        const int pedType = ped->m_nPedType;
+        if (pedType != 7 && pedType != 9) return false; // Ballas and Vagos
+        const CVector pos = ped->GetPosition();
+        CZone* zone = nullptr;
+        CZoneInfo* info = CTheZones::GetZoneInfo(&pos, &zone);
+        return zone == g_groveBattleZone && info == g_groveBattleInfo;
+    }
+
+    int CountEnemyPedsInGroveBattle() {
+        CPedPool* pool = CPools::ms_pPedPool;
+        if (!pool) return 0;
+        int count = 0;
+        for (int i = 0; i < pool->GetSize(); ++i) {
+            CPed* ped = pool->GetAt(i);
+            if (IsEnemyPedInGroveBattle(ped)) ++count;
+        }
+        return count;
+    }
+
+    CPed* FindNearestEnemyPedForGrove(CPed* grovePed) {
+        CPedPool* pool = CPools::ms_pPedPool;
+        if (!pool || !grovePed) return nullptr;
+        const CVector origin = grovePed->GetPosition();
+        CPed* nearest = nullptr;
+        float nearestDistanceSq = 1000000.0f;
+        for (int i = 0; i < pool->GetSize(); ++i) {
+            CPed* candidate = pool->GetAt(i);
+            if (!IsEnemyPedInGroveBattle(candidate)) continue;
+            const CVector pos = candidate->GetPosition();
+            const float dx = pos.x - origin.x;
+            const float dy = pos.y - origin.y;
+            const float distanceSq = dx * dx + dy * dy;
+            if (distanceSq < nearestDistanceSq) {
+                nearestDistanceSq = distanceSq;
+                nearest = candidate;
+            }
+        }
+        return nearest;
+    }
+
+    bool IsPedRefInList(const int* refs, int count, int ref) {
+        for (int i = 0; i < count; ++i) if (refs[i] == ref) return true;
+        return false;
+    }
+
+    void RetargetGroveAttackSquad() {
+        for (int i = 0; i < g_groveBattlePedCount; ++i) {
+            CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
+            if (!ped || ped->GetHealth() <= 0.0f || !ped->m_pIntelligence) continue;
+            CTask* task = ped->m_pIntelligence->m_TaskMgr.GetActiveTask();
+            if (!task || task->GetTaskType() != TASK_COMPLEX_KILL_PED_ON_FOOT) continue;
+
+            CEntity** targetSlot = reinterpret_cast<CEntity**>(reinterpret_cast<uint8_t*>(task) + 0x10);
+            CEntity* currentTarget = *targetSlot;
+            if (currentTarget && currentTarget != FindPlayerPed(0)) {
+                CPed* currentPed = currentTarget->IsPed() ? currentTarget->AsPed() : nullptr;
+                if (IsEnemyPedInGroveBattle(currentPed)) continue;
+            }
+
+            CPed* enemy = FindNearestEnemyPedForGrove(ped);
+            if (!enemy || enemy == ped) continue;
+            if (currentTarget) currentTarget->CleanUpOldReference(targetSlot);
+            *targetSlot = enemy;
+            enemy->RegisterReference(targetSlot);
+        }
+    }
+
+    bool SpawnGroveAttackSquad() {
+        if (g_groveBattlePedCount >= g_groveAttackPedCount) return true;
+        if (!g_groveBattleZone || !g_groveBattleInfo) return false;
+        CPedPool* pool = CPools::ms_pPedPool;
+        if (!pool) return false;
+
+        const int enemyCount = CountEnemyPedsInGroveBattle();
+        if (enemyCount <= 0) return false;
+        if (g_groveBattleInitialEnemyPedCount == 0) g_groveBattleInitialEnemyPedCount = enemyCount;
+
+        int existingRefs[1024]{};
+        int existingCount = 0;
+        const int poolSize = std::min(pool->GetSize(), 1024);
+        for (int i = 0; i < poolSize; ++i) {
+            CPed* ped = pool->GetAt(i);
+            if (ped) existingRefs[existingCount++] = CPools::GetPedRef(ped);
+        }
+
+        const int oldGang1 = CGangWars::Gang1;
+        const int oldGang2 = CGangWars::Gang2;
+        CGangWars::Gang1 = 1; // Grove Street gang slot / PED_TYPE_GANG2
+        CGangWars::Gang2 = 1;
+        const bool created = CGangWars::CreateAttackWave(5, 0); // Ferocity 5 creates 10 peds per pass.
+        CGangWars::Gang1 = oldGang1;
+        CGangWars::Gang2 = oldGang2;
+
+        if (!created) {
+            logger->Info("Grove squad spawn deferred: native gang-wave models or path nodes are not ready.");
+            return false;
+        }
+
+        int newlyTracked = 0;
+        for (int i = 0; i < poolSize && g_groveBattlePedCount < 48; ++i) {
+            CPed* ped = pool->GetAt(i);
+            if (!ped || ped->m_nPedType != 8 || !ped->bPartOfAttackWave) continue;
+            const int ref = CPools::GetPedRef(ped);
+            if (IsPedRefInList(existingRefs, existingCount, ref) ||
+                IsPedRefInList(g_groveBattlePedRefs, g_groveBattlePedCount, ref)) continue;
+            g_groveBattlePedRefs[g_groveBattlePedCount++] = ref;
+            ++newlyTracked;
+        }
+
+        RetargetGroveAttackSquad();
+        logger->Info("Grove assault squad deployed: new=%d, total=%d/%d, enemy peds in target=%d.",
+            newlyTracked, g_groveBattlePedCount, g_groveAttackPedCount, enemyCount);
+        return g_groveBattlePedCount >= g_groveAttackPedCount;
+    }
+
     void OnPlayerKilledDuringGroveAttack();
 
     void ProcessGrovePhysicalAttack() {
