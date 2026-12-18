@@ -8,6 +8,8 @@
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/other/Pools.h>
+#include <aml-psdk/game_sa/other/Population.h>
+#include <aml-psdk/game_sa/engine/Streaming.h>
 #include <aml-psdk/game_sa/ai/tasks/Task.h>
 #include <algorithm>
 #include <cstdint>
@@ -65,6 +67,8 @@ namespace {
     int g_groveBattleInitialStrength = 0;
     int g_groveAttackFailedStrengthBonus = 15;
     int g_groveAttackPedCount = 20;
+    int g_groveAttackBackupCount = 3;
+    int g_groveBattleBackupSpawned = 0;
     int g_groveBattleEnemyGang1 = -1;
     int g_groveBattleEnemyGang2 = -1;
     int g_groveBattleInitialEnemyPedCount = 0;
@@ -116,6 +120,7 @@ namespace {
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
         g_groveAttackFailedStrengthBonus = std::clamp(g_config->GetInt("grove_attack_failed_strength_bonus", 15), 1, 100);
         g_groveAttackPedCount = std::clamp(g_config->GetInt("grove_attack_ped_count", 20), 20, 40);
+        g_groveAttackBackupCount = std::clamp(g_config->GetInt("grove_attack_backup_count", 3), 0, 10);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
         g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
@@ -368,6 +373,7 @@ namespace {
         g_groveBattleEnemyGang1 = -1;
         g_groveBattleEnemyGang2 = -1;
         g_groveBattleInitialEnemyPedCount = 0;
+        g_groveBattleBackupSpawned = 0;
         g_groveBattlePedCount = 0;
         g_lastGroveSquadSpawnAttempt = 0;
         for (int i = 0; i < 80; ++i) { g_groveBattlePedRefs[i] = 0; g_groveBattleTargetRefs[i] = 0; }
@@ -498,6 +504,8 @@ namespace {
         for (int i = 0; i < g_groveBattlePedCount; ++i) {
             CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
             if (!ped || ped->GetHealth() <= 0.0f || !ped->m_pIntelligence) continue;
+            if (!CTask::FuncProxy_opnewCTask ||
+                !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) continue;
 
             CPed* currentTarget = CPools::GetPed(g_groveBattleTargetRefs[i]);
             if (IsEnemyPedInGroveBattle(currentTarget)) continue;
@@ -513,56 +521,81 @@ namespace {
     }
 
     bool SpawnGroveAttackSquad() {
-        if (CountLivingGroveAttackPeds() >= g_groveAttackPedCount) return true;
-        if (!CTask::FuncProxy_opnewCTask ||
-            !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) {
-            logger->Info("Grove squad deployment blocked: native task allocator/constructor symbol is unavailable.");
-            return false;
-        }
         if (!g_groveBattleZone || !g_groveBattleInfo) return false;
         CPedPool* pool = CPools::ms_pPedPool;
         if (!pool) return false;
 
         const int enemyCount = CountEnemyPedsInGroveBattle();
-        if (enemyCount <= 0) return false;
-        if (g_groveBattleInitialEnemyPedCount == 0) g_groveBattleInitialEnemyPedCount = enemyCount;
-
-        int existingRefs[1024]{};
-        int existingCount = 0;
-        const int poolSize = std::min(pool->GetSize(), 1024);
-        for (int i = 0; i < poolSize; ++i) {
-            CPed* ped = pool->GetAt(i);
-            if (ped) existingRefs[existingCount++] = CPools::GetPedRef(ped);
-        }
-
-        const int oldGang1 = CGangWars::Gang1;
-        const int oldGang2 = CGangWars::Gang2;
-        CGangWars::Gang1 = 1; // Grove Street gang slot / PED_TYPE_GANG2
-        CGangWars::Gang2 = 1;
-        const bool created = CGangWars::CreateAttackWave(5, 0); // Ferocity 5 creates 10 peds per pass.
-        CGangWars::Gang1 = oldGang1;
-        CGangWars::Gang2 = oldGang2;
-
-        if (!created) {
-            logger->Info("Grove squad spawn deferred: native gang-wave models or path nodes are not ready.");
+        if (enemyCount <= 0) {
+            logger->Info("Grove squad spawn waiting: no Ballas/Vagos defenders are streamed in the target zone yet.");
             return false;
         }
+        if (g_groveBattleInitialEnemyPedCount == 0) g_groveBattleInitialEnemyPedCount = enemyCount;
 
-        int newlyTracked = 0;
-        for (int i = 0; i < poolSize && g_groveBattlePedCount < 80; ++i) {
-            CPed* ped = pool->GetAt(i);
-            if (!ped || ped->m_nPedType != 8 || !ped->bPartOfAttackWave) continue;
+        int living = CountLivingGroveAttackPeds();
+        if (living >= g_groveAttackPedCount) return true;
+
+        int slots = 0;
+        if (g_groveBattlePedCount < g_groveAttackPedCount) {
+            slots = std::min(g_groveAttackPedCount - g_groveBattlePedCount,
+                             g_groveAttackPedCount - living);
+        } else if (g_groveBattleBackupSpawned < g_groveAttackBackupCount) {
+            slots = std::min(g_groveAttackPedCount - living,
+                             g_groveAttackBackupCount - g_groveBattleBackupSpawned);
+        }
+        if (slots <= 0) return false;
+
+        static constexpr int groveModels[3] = { 105, 106, 107 };
+        for (int model : groveModels) CStreaming::RequestModel(model, 2);
+        CStreaming::LoadAllRequestedModels(false);
+
+        const CVector playerPos = FindPlayerCoors(0);
+        const float minX = (float)g_groveBattleZone->m_fX1 + 4.0f;
+        const float maxX = (float)g_groveBattleZone->m_fX2 - 4.0f;
+        const float minY = (float)g_groveBattleZone->m_fY1 + 4.0f;
+        const float maxY = (float)g_groveBattleZone->m_fY2 - 4.0f;
+        const float centerX = std::clamp(playerPos.x, minX, maxX);
+        const float centerY = std::clamp(playerPos.y, minY, maxY);
+
+        int created = 0;
+        for (int n = 0; n < slots && g_groveBattlePedCount < 80; ++n) {
+            const int sequence = g_groveBattlePedCount;
+            const int model = groveModels[sequence % 3];
+            const float angle = (float)(sequence * 137) * 0.0174532925f;
+            const float radius = 5.0f + (float)(sequence % 5) * 2.0f;
+            const float x = std::clamp(centerX + std::cos(angle) * radius, minX, maxX);
+            const float y = std::clamp(centerY + std::sin(angle) * radius, minY, maxY);
+            CVector spawnPos(x, y, playerPos.z);
+
+            CPed* ped = CPopulation::AddPed(PED_TYPE_GANG2, (u32)model, spawnPos, false);
+            if (!ped) {
+                logger->Info("Grove member creation failed: model=%d, slot=%d.", model, sequence + 1);
+                continue;
+            }
+
+            ped->bPartOfAttackWave = true;
+            ped->GiveWeapon(WEAPONTYPE_MICRO_UZI, 500, false);
+            ped->GiveWeapon(WEAPONTYPE_AK47, 500, false);
+            ped->SetCurrentWeapon((sequence % 2) == 0 ? WEAPONTYPE_AK47 : WEAPONTYPE_MICRO_UZI);
+
             const int ref = CPools::GetPedRef(ped);
-            if (IsPedRefInList(existingRefs, existingCount, ref) ||
-                IsPedRefInList(g_groveBattlePedRefs, g_groveBattlePedCount, ref)) continue;
-            g_groveBattlePedRefs[g_groveBattlePedCount++] = ref;
-            ++newlyTracked;
+            if (ref < 0 || IsPedRefInList(g_groveBattlePedRefs, g_groveBattlePedCount, ref)) {
+                logger->Info("Grove member tracking failed after creation; model=%d.", model);
+                continue;
+            }
+            g_groveBattlePedRefs[g_groveBattlePedCount] = ref;
+            g_groveBattleTargetRefs[g_groveBattlePedCount] = -1;
+            ++g_groveBattlePedCount;
+            ++created;
+            if (g_groveBattlePedCount > g_groveAttackPedCount) ++g_groveBattleBackupSpawned;
         }
 
         RetargetGroveAttackSquad();
-        logger->Info("Grove assault squad deployed: new=%d, total=%d/%d, enemy peds in target=%d.",
-            newlyTracked, g_groveBattlePedCount, g_groveAttackPedCount, enemyCount);
-        return g_groveBattlePedCount >= g_groveAttackPedCount;
+        logger->Info("Grove squad deployment: created=%d, alive=%d/%d main, backups=%d/%d, enemy=%d, target=%.8s.",
+            created, CountLivingGroveAttackPeds(), g_groveAttackPedCount,
+            g_groveBattleBackupSpawned, g_groveAttackBackupCount, enemyCount,
+            g_groveBattleZone->m_szLabel);
+        return CountLivingGroveAttackPeds() >= g_groveAttackPedCount;
     }
 
     void OnPlayerKilledDuringGroveAttack();
