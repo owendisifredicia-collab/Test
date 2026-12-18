@@ -40,6 +40,7 @@ namespace {
     bool g_groveOffensiveSimulationEnabled = true;
     int g_groveOffensivePressurePoints = 1;
     int g_groveOffensiveMaxZonesPerTick = 1;
+    int g_groveAttackStrengthPerTick = 5;
     int g_groveOffensiveCursor = 0;
     uint32_t g_groveOffensiveIntervalMs = 60000;
     uint32_t g_lastGroveOffensiveSimulation = 0;
@@ -82,6 +83,7 @@ namespace {
         g_groveOffensiveSimulationEnabled = g_config->GetBool("grove_offensive_simulation_enabled", true);
         g_groveOffensivePressurePoints = std::clamp(g_config->GetInt("grove_offensive_pressure_points", 1), 1, 20);
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
+        g_groveAttackStrengthPerTick = std::clamp(g_config->GetInt("grove_attack_strength_per_tick", 5), 1, 50);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
@@ -292,7 +294,7 @@ namespace {
             BLIP_COORD, markerPos, BLIP_COLOUR_GREEN, BLIP_DISPLAY_BOTH, nullptr
         );
         if (g_groveAttackBlip >= 0) {
-            CRadar::SetBlipSprite(g_groveAttackBlip, RADAR_SPRITE_ENEMYATTACK);
+            CRadar::SetBlipSprite(g_groveAttackBlip, RADAR_SPRITE_GANGG);
             CRadar::ChangeBlipColour(g_groveAttackBlip, BLIP_COLOUR_GREEN);
             g_groveAttackMarkedZone = targetZone;
             g_groveAttackMarkerStartTime = CTimer::GetTimeInMS();
@@ -357,11 +359,33 @@ namespace {
                 }
                 if (strongestGrove < g_minGroveStrength) continue;
 
-                const int beforeGrove = (int)rivalInfo->m_nGangDensity[1];
+                // Attack only actual Ballas/Vagos territory bordering Grove.
+                uint8_t& ballasDensity = rivalInfo->m_nGangDensity[0];
+                uint8_t& vagosDensity = rivalInfo->m_nGangDensity[2];
                 uint8_t& groveDensity = rivalInfo->m_nGangDensity[1];
-                groveDensity = static_cast<uint8_t>(std::min(255, beforeGrove + g_groveOffensivePressurePoints));
-                logger->Info("Grove off-screen counteroffensive: %.8s, Grove density %d->%d, rival density=%d",
-                    rivalZone->m_szLabel, beforeGrove, (int)groveDensity, rivalStrength);
+                const int beforeBallas = (int)ballasDensity;
+                const int beforeVagos = (int)vagosDensity;
+                const int beforeGrove = (int)groveDensity;
+                uint8_t* defenderDensity = (ballasDensity >= vagosDensity) ? &ballasDensity : &vagosDensity;
+                const int defenderBefore = (int)*defenderDensity;
+                const int damage = std::min(defenderBefore, g_groveAttackStrengthPerTick);
+                *defenderDensity = static_cast<uint8_t>(defenderBefore - damage);
+                groveDensity = static_cast<uint8_t>(std::min(255, beforeGrove + damage));
+
+                const int remainingRivals = (int)ballasDensity + (int)vagosDensity;
+                bool captured = (remainingRivals == 0);
+                if (captured) {
+                    // Make the ownership change unambiguous for the game's gang-colour overlay.
+                    groveDensity = 100;
+                    ballasDensity = 0;
+                    vagosDensity = 0;
+                    logger->Info("GROVE TERRITORY CAPTURED: %.8s (Ballas %d->0, Vagos %d->0, Grove=%d)",
+                        rivalZone->m_szLabel, beforeBallas, beforeVagos, (int)groveDensity);
+                } else {
+                    logger->Info("Grove attack progress: %.8s, Ballas %d->%d, Vagos %d->%d, Grove %d->%d",
+                        rivalZone->m_szLabel, beforeBallas, (int)ballasDensity,
+                        beforeVagos, (int)vagosDensity, beforeGrove, (int)groveDensity);
+                }
                 UpdateGroveAttackRadarMarker(rivalZone, centerX, centerY);
                 colorsNeedRefresh = true;
                 ++groveAffected;
