@@ -503,7 +503,7 @@ namespace {
 
             CPed* enemy = FindNearestEnemyPedForGrove(ped);
             if (!enemy || enemy == ped) continue;
-            void* taskMemory = CTask::operator new(0xA8);
+            void* taskMemory = CTask::Instantiate(0xA8);
             if (!taskMemory) continue;
             auto* task = ::new (taskMemory) CTaskComplexKillPedOnFoot(enemy, -1, 0, 0, 0, 2);
             ped->m_pIntelligence->m_TaskMgr.SetTask(task, TASK_PRIMARY_PRIMARY, true);
