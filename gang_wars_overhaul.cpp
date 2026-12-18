@@ -413,6 +413,8 @@ namespace {
         CTheZones::FillZonesWithGangColours(false);
     }
 
+    void OnPlayerKilledDuringGroveAttack();
+
     void ProcessGrovePhysicalAttack() {
         if (g_groveBattleInProgress) {
             CPlayerPed* player = FindPlayerPed(0);
