@@ -460,7 +460,7 @@ namespace {
             g_groveAttackPending = true;
             g_groveOffensiveCursor = rivalIndex % (zoneCount - 1);
             UpdateGroveAttackRadarMarker(rivalZone, centerX, centerY);
-            logger->Info("Grove attack order created for %.8s. Waiting for player to enter target zone.", rivalZone->m_szLabel);
+            logger->Info("Grove attack order created for %.8s. Waiting for player to approach within the configured battle radius.", rivalZone->m_szLabel);
             return;
         }
     }
