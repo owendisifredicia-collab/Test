@@ -356,6 +356,12 @@ namespace {
         g_groveBattleZone = nullptr;
         g_groveBattleInfo = nullptr;
         g_groveBattleInitialStrength = 0;
+        g_groveBattleEnemyGang1 = -1;
+        g_groveBattleEnemyGang2 = -1;
+        g_groveBattleInitialEnemyPedCount = 0;
+        g_groveBattlePedCount = 0;
+        g_lastGroveSquadSpawnAttempt = 0;
+        for (int i = 0; i < 48; ++i) g_groveBattlePedRefs[i] = 0;
         g_lastGroveAttackStartAttempt = 0;
         ClearGroveAttackMarker();
     }
@@ -613,8 +619,9 @@ namespace {
 
     void OnPlayerKilledDuringGroveAttack() {
         if (!g_groveBattleInProgress || !g_groveBattleInfo || !g_groveBattleZone) return;
-        const int defenderGang = (CGangWars::Gang1 == 0 || CGangWars::Gang1 == 2) ? CGangWars::Gang1 : -1;
-        if (defenderGang >= 0) {
+        const int defenderGang = (g_groveBattleEnemyGang1 == 0 || g_groveBattleEnemyGang1 == 2)
+            ? g_groveBattleEnemyGang1 : g_groveBattleEnemyGang2;
+        if (defenderGang == 0 || defenderGang == 2) {
             uint8_t& defenderDensity = g_groveBattleInfo->m_nGangDensity[defenderGang];
             const int before = (int)defenderDensity;
             defenderDensity = static_cast<uint8_t>(std::min(255, before + g_groveAttackFailedStrengthBonus));
