@@ -32,6 +32,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/enum/LevelName.h -o aml-psdk/game_sa/enum/LevelName.h
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/engine/Radar.h -o aml-psdk/game_sa/engine/Radar.h
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/other/Population.h -o aml-psdk/game_sa/other/Population.h
+          curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/other/LoadedCarGroup.h -o aml-psdk/game_sa/other/LoadedCarGroup.h
       - name: Build ARM64 plugin
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
