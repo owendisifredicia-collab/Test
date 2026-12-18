@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.3.0, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.3.1, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -34,7 +34,6 @@ namespace {
 
     void LoadSettings() {
         if (!g_config) return;
-
         g_enabled = g_config->GetBool("enabled", true);
         g_autonomousRivalAttacks = g_config->GetBool("autonomous_rival_attacks", true);
         g_enableNativeGangWars = g_config->GetBool("enable_native_gang_wars", true);
@@ -42,10 +41,7 @@ namespace {
         g_maxZoneDistance = std::clamp(g_config->GetFloat("max_zone_distance", 10.0f), 1.0f, 50.0f);
         g_minEnemyStrength = std::clamp(g_config->GetInt("min_enemy_strength", 20), 1, 100);
         g_minGroveStrength = std::clamp(g_config->GetInt("min_grove_strength", 16), 1, 100);
-
-        const int intervalMinutes = std::clamp(
-            g_config->GetInt("invasion_interval_minutes", 5), 1, 240
-        );
+        const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
 
@@ -61,7 +57,6 @@ namespace {
             CZone* enemyZone = &CTheZones::NavigationZoneArray[enemyIndex];
             const int enemyInfoIndex = enemyZone->m_nZoneExtraIndexInfo;
             if (enemyInfoIndex <= 0 || enemyInfoIndex >= infoCount) continue;
-
             CZoneInfo* enemyInfo = &CTheZones::ZoneInfoArray[enemyInfoIndex];
             const int ballas = enemyInfo->m_nGangDensity[0];
             const int vagos = enemyInfo->m_nGangDensity[2];
@@ -70,38 +65,27 @@ namespace {
 
             for (int groveIndex = 1; groveIndex < zoneCount; ++groveIndex) {
                 if (groveIndex == enemyIndex) continue;
-
                 CZone* groveZone = &CTheZones::NavigationZoneArray[groveIndex];
                 const int groveInfoIndex = groveZone->m_nZoneExtraIndexInfo;
                 if (groveInfoIndex <= 0 || groveInfoIndex >= infoCount) continue;
-
                 CZoneInfo* groveInfo = &CTheZones::ZoneInfoArray[groveInfoIndex];
                 const int groveStrength = groveInfo->m_nGangDensity[1];
                 if (groveStrength < g_minGroveStrength) continue;
 
                 if (groveZone->m_fX1 <= 2500 && groveZone->m_fX2 >= 2500 &&
-                    groveZone->m_fY1 <= -1666 && groveZone->m_fY2 >= -1666)
-                    continue;
-
-                if (CTheZones::Calc2DDistanceBetween2Zones(enemyZone, groveZone) >= g_maxZoneDistance)
-                    continue;
-
+                    groveZone->m_fY1 <= -1666 && groveZone->m_fY2 >= -1666) continue;
+                if (CTheZones::Calc2DDistanceBetween2Zones(enemyZone, groveZone) >= g_maxZoneDistance) continue;
                 if (candidateCount >= 512) break;
+
                 candidates[candidateCount++] = {
-                    groveZone,
-                    groveInfo,
-                    ballas >= vagos ? 0 : 2,
-                    enemyStrength + groveStrength
+                    groveZone, groveInfo, ballas >= vagos ? 0 : 2, enemyStrength + groveStrength
                 };
             }
         }
 
         if (candidateCount == 0) return false;
-
-        // Rotate through valid frontlines instead of repeatedly choosing the first map entry.
         const int selected = (int)((CTimer::GetTimeInMS() / 1000u) % (uint32_t)candidateCount);
         const InvasionCandidate& target = candidates[selected];
-
         CGangWars::pZoneToFightOver = target.groveZone;
         CGangWars::pZoneInfoToFightOver = target.groveInfo;
         CGangWars::Gang1 = target.enemyGang;
@@ -112,14 +96,12 @@ namespace {
     }
 
     bool HookOf_PickZoneToAttack() {
-        if (!g_enabled || !g_autonomousRivalAttacks)
-            return false;
+        if (!g_enabled || !g_autonomousRivalAttacks) return false;
         return SelectAutonomousInvasionTarget();
     }
 
     void ProcessGangWarsOverhaul() {
         if (!g_enabled || !g_config) return;
-
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
             CGangWars::SetGangWarsActive(true);
             if (!g_activationLogged) {
@@ -127,29 +109,20 @@ namespace {
                 g_activationLogged = true;
             }
         }
-
         if (!g_enableNativeGangWars) {
             g_activationLogged = false;
             return;
         }
-
-        if (!g_autonomousRivalAttacks || !CGangWars::bGangWarsActive)
-            return;
+        if (!g_autonomousRivalAttacks || !CGangWars::bGangWarsActive) return;
 
         const uint32_t now = CTimer::GetTimeInMS();
-        if (static_cast<uint32_t>(now - g_lastInvasionCheck) < g_invasionIntervalMs)
-            return;
-
+        if (static_cast<uint32_t>(now - g_lastInvasionCheck) < g_invasionIntervalMs) return;
         g_lastInvasionCheck = now;
-        if (CGangWars::State2 != 0)
-            return;
+        if (CGangWars::State2 != 0) return;
 
         logger->Info("Autonomous rival invasion: searching valid adjacent territories.");
         CGangWars::StartDefensiveGangWar();
-
         if (CGangWars::State2 != 0) {
-            // StartDefensiveGangWar resets Difficulty to the vanilla territory percentage.
-            // Reapply the user-configured battle difficulty after it has initialized the war.
             CGangWars::Difficulty = g_warDifficulty;
             logger->Info("Autonomous rival invasion started.");
         } else {
@@ -157,8 +130,6 @@ namespace {
         }
     }
 }
-
-SIDECL_HOOKb(PickZoneToAttack);
 
 ON_MOD_LOAD() {
     logger->SetTag("GangWarsOverhaul");
@@ -181,9 +152,6 @@ ON_MOD_LOAD() {
         logger->Info("Custom ARM64-safe gang-war target picker installed.");
     }
 
-    Events::gameProcessEvent += []() {
-        ProcessGangWarsOverhaul();
-    };
-
-    logger->Info("Gang Wars Overhaul 0.3.0 loaded.");
+    Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
+    logger->Info("Gang Wars Overhaul 0.3.1 loaded.");
 }
