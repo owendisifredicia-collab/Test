@@ -101,6 +101,7 @@ namespace {
     uint32_t g_groveTaskRepairIntervalMs = 500;
     uint32_t g_lastGroveTaskRepairTime = 0;
     bool g_allowAutonomousTargetPick = false;
+    bool g_combatTaskWarningLogged = false;
     int g_groveAttackBlip = -1;
     CZone* g_groveAttackMarkedZone = nullptr;
     uint32_t g_groveAttackMarkerStartTime = 0;
@@ -236,7 +237,8 @@ namespace {
         if (!g_enabled || !g_autonomousRivalAttacks) return false;
         // Never let a second native target selection interfere with an active native or scripted battle.
         if (g_groveBattleInProgress) return false;
-        if (!g_allowAutonomousTargetPick && IsNativeGangWarBusy()) return false;
+        if (!g_allowAutonomousTargetPick && IsNativeGangWarBusy())
+            return CGangWars::pZoneInfoToFightOver != nullptr;
         return SelectAutonomousInvasionTarget();
     }
 
@@ -551,13 +553,25 @@ namespace {
     }
 
     void AssignCombatTask(CPed* ped, CPed* target) {
-        if (!ped || !target || !ped->m_pIntelligence ||
-            !CTask::FuncProxy_opnewCTask ||
-            !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) return;
+        if (!ped || !target || !ped->m_pIntelligence) return;
+        if (!CTask::FuncProxy_opnewCTask ||
+            !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) {
+            if (!g_combatTaskWarningLogged) {
+                logger->Info("ERROR: Grove battle ped combat task symbols are unavailable; spawned teams cannot be ordered to fight.");
+                g_combatTaskWarningLogged = true;
+            }
+            return;
+        }
         auto& taskManager = ped->m_pIntelligence->m_TaskMgr;
         taskManager.ClearTaskEventResponse();
         void* memory = CTask::Instantiate(0xA8);
-        if (!memory) return;
+        if (!memory) {
+            if (!g_combatTaskWarningLogged) {
+                logger->Info("ERROR: unable to allocate Grove battle combat task.");
+                g_combatTaskWarningLogged = true;
+            }
+            return;
+        }
         auto* task = ::new (memory) CTaskComplexKillPedOnFoot(target, -1, 0, 0, 0, 2);
         taskManager.SetTask(reinterpret_cast<CTask*>(task), TASK_PRIMARY_EVENT_RESPONSE_TEMP, true);
     }
