@@ -2,16 +2,16 @@
 
 Target: GTA San Andreas Android 2.10, ARM64.
 
-## Implemented in 0.2.1
+## Implemented in 0.2.2
 - AML plugin entry point and native CGangWars integration.
 - Editable `GangWarsOverhaul.ini`.
 - Configurable native gang-war difficulty.
 - Configurable autonomous rival-gang attack scheduling.
-- Optional forced activation of GTA's native Gang Wars system, so the feature is not dependent on the story mission that normally unlocks it.
-- Logs each invasion attempt and reports whether the native game accepted the attack.
+- Activates the native Gang Wars system through its real `SetGangWarsActive(true)` method, including the native territory-color initialization and attack-timer setup.
+- Logs each invasion attempt and whether the native game accepted it.
 
 ## How rival attacks work
-The mod asks GTA's native defensive gang-war system to select an eligible Grove Street territory next to Ballas/Vagos territory. The native system handles the warning, map blip, and battle when the area is streamed in. The native target picker still requires a valid adjacent territory and sufficient distance from CJ.
+At each configured interval, the mod calls GTA's native defensive gang-war entry point. The native target picker still requires an enemy Ballas/Vagos territory with enough gang strength, a nearby Grove-controlled territory with sufficient Grove strength, and CJ more than 60 game units from the selected Grove territory. If those conditions are not met, the native game rejects the attempt and the mod logs that result.
 
 ## Important limitations
 - This version schedules rival attacks against eligible Grove Street territories. It does not yet make Grove Street autonomously launch offensive invasions.
