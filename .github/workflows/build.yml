@@ -3,6 +3,8 @@ on:
   push:
     branches: [ "main" ]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -28,6 +30,7 @@ jobs:
           mkdir -p aml-psdk/game_sa/engine aml-psdk/game_sa/enum
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/engine/Zones.h -o aml-psdk/game_sa/engine/Zones.h
           curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/enum/LevelName.h -o aml-psdk/game_sa/enum/LevelName.h
+          curl -fsSL https://raw.githubusercontent.com/AndroidModLoader/aml-psdk/95838a13efc10b9e20fba51ec11cb7f4c1611f88/aml-psdk/game_sa/engine/Radar.h -o aml-psdk/game_sa/engine/Radar.h
       - name: Build ARM64 plugin
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
@@ -42,3 +45,13 @@ jobs:
           name: GangWarsOverhaul-AML-ARM64
           path: package/
           if-no-files-found: error
+      - name: Publish direct SO download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.5.3.1
+          name: Gang Wars Overhaul v0.5.3.1
+          target_commitish: ${{ github.sha }}
+          files: output/arm64-v8a/libGangWarsOverhaul.so
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
