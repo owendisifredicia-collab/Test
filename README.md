@@ -54,9 +54,12 @@ The diagnostic snapshot is written to the AML log, not drawn as an on-screen HUD
 
 ## Current scope
 - Autonomous rival attack scheduling against Grove territories.
-- Off-screen rival pressure on Grove-influenced territories, using zone-density changes rather than visible battles.
-- Periodic density diagnostics in the AML log.
-- Autonomous Grove offensive battle campaigns are not implemented yet.
+- Grove creates an off-screen attack order and green radar marker for an adjacent Ballas/Vagos territory.
+- The physical Grove offensive battle starts only after the player enters the marked target territory. It uses GTA SA's native Gang Wars battle-wave system, so actual gang members spawn and fight in the loaded area.
+- If the player dies during that Grove offensive battle, the defending gang receives the configured strength bonus.
+- If the native battle is won, the configured Grove attack strength is transferred from the strongest defending gang to Grove; the territory becomes Grove-controlled when rival density is depleted.
+- Off-screen rival pressure on Grove-influenced territories remains a strategic density simulation, not visible NPC combat.
+- Periodic density diagnostics are written to the AML log.
 
 ## Build and install
 GitHub Actions builds the ARM64 shared library and packages the editable INI. Install `libGangWarsOverhaul.so` in AML's mods folder and the INI in AML's config folder.
