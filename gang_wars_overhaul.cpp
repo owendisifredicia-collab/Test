@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <new>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.4, Owen)
 
 struct CPopulationSpawnShim {
     DECL_FASTCALL_SIMPLE(AddPed, _ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb,
@@ -92,6 +92,9 @@ namespace {
     int g_groveBattleTargetRefs[80]{};
     int g_groveBattlePedCount = 0;
     uint32_t g_lastGroveSquadSpawnAttempt = 0;
+    uint32_t g_groveTaskRepairIntervalMs = 2000;
+    uint32_t g_lastGroveTaskRepairTime = 0;
+    bool g_allowAutonomousTargetPick = false;
     int g_groveAttackBlip = -1;
     CZone* g_groveAttackMarkedZone = nullptr;
     uint32_t g_groveAttackMarkerStartTime = 0;
@@ -137,6 +140,8 @@ namespace {
         g_groveAttackFailedStrengthBonus = std::clamp(g_config->GetInt("grove_attack_failed_strength_bonus", 15), 1, 100);
         g_groveAttackPedCount = std::clamp(g_config->GetInt("grove_attack_ped_count", 20), 20, 40);
         g_groveAttackBackupCount = std::clamp(g_config->GetInt("grove_attack_backup_count", 3), 0, 10);
+        const int groveTaskRepairSeconds = std::clamp(g_config->GetInt("grove_attack_task_repair_interval_seconds", 2), 1, 5);
+        g_groveTaskRepairIntervalMs = static_cast<uint32_t>(groveTaskRepairSeconds) * 1000u;
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
         g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
@@ -214,8 +219,17 @@ namespace {
         return true;
     }
 
+    bool IsNativeGangWarBusy() {
+        return CGangWars::State() != 0 || CGangWars::State2 != 0;
+    }
+
     bool HookOf_PickZoneToAttack() {
         if (!g_enabled || !g_autonomousRivalAttacks) return false;
+        // During an active battle, preserve the native target instead of selecting another territory.
+        // The scheduled invasion call below is explicitly allowed to select a new target.
+        if (!g_allowAutonomousTargetPick && (IsNativeGangWarBusy() || g_groveBattleInProgress)) {
+            return CGangWars::pZoneInfoToFightOver != nullptr;
+        }
         return SelectAutonomousInvasionTarget();
     }
 
@@ -252,7 +266,7 @@ namespace {
     }
 
     void ProcessOffscreenTerritoryPressure() {
-        if (!g_offscreenSimulationEnabled) return;
+        if (!g_offscreenSimulationEnabled || IsNativeGangWarBusy() || g_groveBattleInProgress) return;
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_lastOffscreenSimulation) < g_offscreenSimulationIntervalMs) return;
         g_lastOffscreenSimulation = now;
@@ -392,13 +406,14 @@ namespace {
         g_groveBattleBackupSpawned = 0;
         g_groveBattlePedCount = 0;
         g_lastGroveSquadSpawnAttempt = 0;
+        g_lastGroveTaskRepairTime = 0;
         for (int i = 0; i < 80; ++i) { g_groveBattlePedRefs[i] = 0; g_groveBattleTargetRefs[i] = 0; }
         g_lastGroveAttackStartAttempt = 0;
         ClearGroveAttackMarker();
     }
 
     void ProcessGroveOffensivePressure() {
-        if (!g_enabled || !g_groveOffensiveSimulationEnabled || g_groveAttackPending || g_groveBattleInProgress) return;
+        if (!g_enabled || !g_groveOffensiveSimulationEnabled || g_groveAttackPending || g_groveBattleInProgress || IsNativeGangWarBusy()) return;
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_lastGroveOffensiveSimulation) < g_groveOffensiveIntervalMs) return;
         g_lastGroveOffensiveSimulation = now;
@@ -516,22 +531,62 @@ namespace {
         return false;
     }
 
+    bool IsGroveFleeTask(CTask* task) {
+        if (!task) return false;
+        switch (task->GetTaskType()) {
+            case TASK_COMPLEX_LEAVE_CAR_AND_FLEE:
+            case TASK_COMPLEX_FLEE_POINT:
+            case TASK_COMPLEX_FLEE_ENTITY:
+            case TASK_COMPLEX_SMART_FLEE_POINT:
+            case TASK_COMPLEX_SMART_FLEE_ENTITY:
+            case TASK_COMPLEX_FLEE_ANY_MEANS:
+            case TASK_COMPLEX_FLEE_SHOOTING:
+            case TASK_GROUP_FLEE_THREAT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     void RetargetGroveAttackSquad() {
+        const uint32_t now = CTimer::GetTimeInMS();
+        if (static_cast<uint32_t>(now - g_lastGroveTaskRepairTime) < g_groveTaskRepairIntervalMs) return;
+        g_lastGroveTaskRepairTime = now;
+
         for (int i = 0; i < g_groveBattlePedCount; ++i) {
             CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
             if (!ped || ped->GetHealth() <= 0.0f || !ped->m_pIntelligence) continue;
             if (!CTask::FuncProxy_opnewCTask ||
                 !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) continue;
 
-            CPed* currentTarget = CPools::GetPed(g_groveBattleTargetRefs[i]);
-            if (IsEnemyPedInGroveBattle(currentTarget)) continue;
+            // Mod-controlled attackers must not inherit civilian flee behaviour or native wave cleanup.
+            ped->bPartOfAttackWave = false;
+            ped->bDontFight = false;
+            ped->bFleeWhenStanding = false;
+            ped->bStayInSamePlace = false;
+            ped->bKindaStayInSamePlace = false;
+            ped->bStopAndShoot = true;
+            ped->bCrouchWhenScared = false;
 
-            CPed* enemy = FindNearestEnemyPedForGrove(ped);
+            auto& taskManager = ped->m_pIntelligence->m_TaskMgr;
+            CTask* activeTask = taskManager.GetActiveTask();
+            const bool fleeing = IsGroveFleeTask(activeTask);
+            CPed* currentTarget = CPools::GetPed(g_groveBattleTargetRefs[i]);
+            const bool targetValid = IsEnemyPedInGroveBattle(currentTarget);
+            CTask* primaryTask = taskManager.m_aPrimaryTasks[TASK_PRIMARY_PRIMARY];
+            const bool attackTaskActive = primaryTask &&
+                primaryTask->GetTaskType() == TASK_COMPLEX_KILL_PED_ON_FOOT;
+
+            if (targetValid && attackTaskActive && !fleeing) continue;
+
+            CPed* enemy = targetValid ? currentTarget : FindNearestEnemyPedForGrove(ped);
             if (!enemy || enemy == ped) continue;
+            if (fleeing) taskManager.ClearTaskEventResponse();
+
             void* taskMemory = CTask::Instantiate(0xA8);
             if (!taskMemory) continue;
             auto* task = ::new (taskMemory) CTaskComplexKillPedOnFoot(enemy, -1, 0, 0, 0, 2);
-            ped->m_pIntelligence->m_TaskMgr.SetTask(reinterpret_cast<CTask*>(task), TASK_PRIMARY_PRIMARY, true);
+            taskManager.SetTask(reinterpret_cast<CTask*>(task), TASK_PRIMARY_PRIMARY, true);
             g_groveBattleTargetRefs[i] = CPools::GetPedRef(enemy);
         }
     }
@@ -589,7 +644,13 @@ namespace {
                 continue;
             }
 
-            ped->bPartOfAttackWave = true;
+            ped->bPartOfAttackWave = false;
+            ped->bDontFight = false;
+            ped->bFleeWhenStanding = false;
+            ped->bStayInSamePlace = false;
+            ped->bKindaStayInSamePlace = false;
+            ped->bStopAndShoot = true;
+            ped->bCrouchWhenScared = false;
             reinterpret_cast<CPedWeaponShim*>(ped)->GiveWeapon(WEAPONTYPE_MICRO_UZI, 500, false);
             reinterpret_cast<CPedWeaponShim*>(ped)->GiveWeapon(WEAPONTYPE_AK47, 500, false);
             reinterpret_cast<CPedWeaponShim*>(ped)->SetCurrentWeapon((sequence % 2) == 0 ? WEAPONTYPE_AK47 : WEAPONTYPE_MICRO_UZI);
@@ -774,10 +835,12 @@ namespace {
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_lastInvasionCheck) < g_invasionIntervalMs) return;
         g_lastInvasionCheck = now;
-        if (CGangWars::State2 != 0 || CGangWars::State() != 0 || g_groveBattleInProgress) return;
+        if (IsNativeGangWarBusy() || g_groveBattleInProgress || g_groveAttackPending) return;
 
         logger->Info("Autonomous rival invasion: searching valid adjacent territories. Hook=%d", g_hookInstalled ? 1 : 0);
+        g_allowAutonomousTargetPick = true;
         CGangWars::StartDefensiveGangWar();
+        g_allowAutonomousTargetPick = false;
         if (CGangWars::State2 != 0) {
             CGangWars::Difficulty = g_warDifficulty;
             logger->Info("Autonomous rival invasion started. Candidates=%d", g_lastCandidateCount);
@@ -811,5 +874,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.3 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.4 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
