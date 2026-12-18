@@ -752,7 +752,7 @@ namespace {
         g_grovePendingInfo = nullptr;
         g_groveBattleInitialEnemyPedCount = 0;
         g_lastGroveSquadSpawnAttempt = CTimer::GetTimeInMS() - 1000u;
-        g_lastGroveTaskRepairTime = 0;
+        g_lastGroveTaskRepairTime = CTimer::GetTimeInMS() - g_groveTaskRepairIntervalMs;
         logger->Info("Grove battle trigger reached: %.8s distance=%.1fm (radius=%.1fm). Deploying both teams immediately.",
             g_groveBattleZone->m_szLabel, distance, g_groveAttackTriggerRadius);
         SpawnGroveAttackSquad();
