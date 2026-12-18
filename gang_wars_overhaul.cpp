@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.4.0, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.4.1, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -284,7 +284,7 @@ namespace {
 
 ON_MOD_LOAD() {
     logger->SetTag("GangWarsOverhaul");
-    g_config = new Config("GangWarsOverhaul.ini");
+    g_config = new Config("GangWarsOverhaul");
     LoadSettings();
     g_lastInvasionCheck = CTimer::GetTimeInMS();
     g_lastOffscreenSimulation = g_lastInvasionCheck;
@@ -305,5 +305,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.3.2 loaded.");
+    logger->Info("Gang Wars Overhaul 0.4.1 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
