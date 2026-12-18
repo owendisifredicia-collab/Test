@@ -34,6 +34,7 @@ namespace {
     uint32_t g_offscreenSimulationIntervalMs = 300000;
     uint32_t g_lastOffscreenSimulation = 0;
     int g_offscreenPressurePoints = 1;
+    int g_enemyAttackStrengthPerTick = 5;
     int g_offscreenMaxZonesPerTick = 1;
     float g_offscreenPlayerSafeDistance = 250.0f;
     int g_offscreenCursor = 0;
@@ -78,6 +79,7 @@ namespace {
         const int offscreenMinutes = std::clamp(g_config->GetInt("offscreen_simulation_interval_minutes", 5), 1, 240);
         g_offscreenSimulationIntervalMs = static_cast<uint32_t>(offscreenMinutes) * 60u * 1000u;
         g_offscreenPressurePoints = std::clamp(g_config->GetInt("offscreen_pressure_points", 1), 1, 20);
+        g_enemyAttackStrengthPerTick = std::clamp(g_config->GetInt("enemy_attack_strength_per_tick", g_offscreenPressurePoints), 1, 50);
         g_offscreenMaxZonesPerTick = std::clamp(g_config->GetInt("offscreen_max_zones_per_tick", 1), 1, 10);
         g_offscreenPlayerSafeDistance = std::clamp(g_config->GetFloat("offscreen_player_safe_distance", 250.0f), 0.0f, 5000.0f);
         g_groveOffensiveSimulationEnabled = g_config->GetBool("grove_offensive_simulation_enabled", true);
@@ -260,7 +262,7 @@ namespace {
             const int beforeVagos = groveInfo->m_nGangDensity[2];
             const int beforeEnemyTotal = beforeBallas + beforeVagos;
             uint8_t& enemyDensity = groveInfo->m_nGangDensity[strongestEnemyGang];
-            const int increased = std::min(255, (int)enemyDensity + g_offscreenPressurePoints);
+            const int increased = std::min(255, (int)enemyDensity + g_enemyAttackStrengthPerTick);
             enemyDensity = static_cast<uint8_t>(increased);
             const int afterEnemyTotal = (int)groveInfo->m_nGangDensity[0] + (int)groveInfo->m_nGangDensity[2];
             if (beforeGrove >= beforeEnemyTotal && beforeGrove < afterEnemyTotal) {
