@@ -52,7 +52,8 @@ namespace {
         bool police = false;
     };
 
-    AmbientPed g_peds[kMaxPeds] = {};
+    constexpr int kPedSlots = 20;
+    AmbientPed g_peds[kPedSlots] = {};
     bool g_modelsRequested = false;
     unsigned int g_nextSpawnAt = 0;
 
@@ -109,8 +110,8 @@ namespace {
         }
         if (!slot) return false;
 
-        const bool makePolice = CountPolice() < kMaxPolice &&
-                                (std::rand() % 4 == 0);
+        const bool makePolice = CountPolice() < g_config.maxPolice &&
+                                (std::rand() % 100 < g_config.policeChance);
         bool anyLoaded = false;
         if (makePolice) {
             for (int model : kPoliceModels)
@@ -124,8 +125,9 @@ namespace {
         const CVector origin = player->GetPosition();
         for (int attempt = 0; attempt < 12; ++attempt) {
             const float angle = static_cast<float>(std::rand() % 6283) / 1000.0f;
-            const float distance = kSpawnMinDistance +
-                static_cast<float>(std::rand() % 1200) / 100.0f;
+            const float distance = g_config.spawnMinDistance +
+                static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX) *
+                (g_config.spawnMaxDistance - g_config.spawnMinDistance);
             const float x = origin.x + std::cos(angle) * distance;
             const float y = origin.y + std::sin(angle) * distance;
 
@@ -208,7 +210,8 @@ ON_MOD_PRELOAD()
 
 ON_MOD_LOAD()
 {
-    LoadConfig();\n    logger->Info("Living City 0.5 loaded. Config file initialized/read.");
+    LoadConfig();
+    logger->Info("Living City 0.5 loaded. Config file initialized/read.");
     Events::gameProcessEvent += []() {
         ProcessLivingCity();
     };
