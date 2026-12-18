@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.1, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.2, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -42,6 +42,12 @@ namespace {
     int g_groveOffensiveCursor = 0;
     uint32_t g_groveOffensiveIntervalMs = 60000;
     uint32_t g_lastGroveOffensiveSimulation = 0;
+    bool g_defenseTimeoutEnabled = true;
+    uint32_t g_defenseTimeoutMs = 300000;
+    float g_defenseArrivalRadius = 120.0f;
+    uint32_t g_defenseWarStartTime = 0;
+    CZoneInfo* g_defenseTrackedZone = nullptr;
+    bool g_defensePlayerArrived = false;
 
     struct InvasionCandidate {
         CZone* groveZone;
@@ -73,6 +79,10 @@ namespace {
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
+        g_defenseTimeoutEnabled = g_config->GetBool("defense_timeout_enabled", true);
+        const int defenseMinutes = std::clamp(g_config->GetInt("defense_timeout_minutes", 5), 1, 60);
+        g_defenseTimeoutMs = static_cast<uint32_t>(defenseMinutes) * 60u * 1000u;
+        g_defenseArrivalRadius = std::clamp(g_config->GetFloat("defense_arrival_radius", 120.0f), 30.0f, 500.0f);
         const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
@@ -318,11 +328,56 @@ namespace {
         }
     }
 
+    void ProcessDefenseTimeout() {
+        if (!g_defenseTimeoutEnabled || !CGangWars::bGangWarsActive || CGangWars::State2 == 0) {
+            g_defenseWarStartTime = 0;
+            g_defenseTrackedZone = nullptr;
+            g_defensePlayerArrived = false;
+            return;
+        }
+        CZoneInfo* targetInfo = CGangWars::pZoneInfoToFightOver;
+        if (!targetInfo) return;
+        const uint32_t now = CTimer::GetTimeInMS();
+        if (g_defenseTrackedZone != targetInfo || g_defenseWarStartTime == 0) {
+            g_defenseTrackedZone = targetInfo;
+            g_defenseWarStartTime = now;
+            g_defensePlayerArrived = false;
+            logger->Info("Defense timeout started: %u seconds to reach the attacked zone.", g_defenseTimeoutMs / 1000u);
+        }
+        const CVector playerPos = FindPlayerCoors(0);
+        const float dx = playerPos.x - CGangWars::PointOfAttack.x;
+        const float dy = playerPos.y - CGangWars::PointOfAttack.y;
+        if ((dx * dx + dy * dy) <= (g_defenseArrivalRadius * g_defenseArrivalRadius)) {
+            if (!g_defensePlayerArrived) logger->Info("Player reached attacked territory; surrender timer cancelled.");
+            g_defensePlayerArrived = true;
+            return;
+        }
+        if (g_defensePlayerArrived || static_cast<uint32_t>(now - g_defenseWarStartTime) < g_defenseTimeoutMs) return;
+        const int enemyGang = (CGangWars::Gang1 == 0 || CGangWars::Gang1 == 2) ? CGangWars::Gang1 : -1;
+        CZone* targetZone = CGangWars::pZoneToFightOver;
+        if (enemyGang < 0 || !targetZone) {
+            logger->Info("Defense timeout reached but target/attacker is invalid; aborting capture.");
+            g_defenseWarStartTime = now;
+            return;
+        }
+        logger->Info("Grove territory captured after unattended defense timeout: %.8s, attacker=%d",
+            targetZone->m_szLabel, enemyGang);
+        CGangWars::EndGangWar(true);
+        targetInfo->m_nGangDensity[1] = 0;
+        uint8_t& attackerDensity = targetInfo->m_nGangDensity[enemyGang];
+        attackerDensity = static_cast<uint8_t>(std::max((int)attackerDensity, std::max(g_minEnemyStrength, 20)));
+        CTheZones::FillZonesWithGangColours(false);
+        g_defenseWarStartTime = 0;
+        g_defenseTrackedZone = nullptr;
+        g_defensePlayerArrived = false;
+    }
+
     void ProcessGangWarsOverhaul() {
         if (!g_enabled || !g_config) return;
         LogGangStrengthSnapshot();
         ProcessOffscreenTerritoryPressure();
         ProcessGroveOffensivePressure();
+        ProcessDefenseTimeout();
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
             CGangWars::SetGangWarsActive(true);
             if (!g_activationLogged) {
@@ -376,5 +431,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.1 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.2 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
