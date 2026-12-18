@@ -384,7 +384,9 @@ namespace {
 
     void ProcessGroveAttackRadarMarker() {
         if (g_groveAttackBlip < 0 || g_groveAttackMarkerStartTime == 0) return;
-        if (g_groveAttackPending) return;
+        // Keep the order marker visible throughout pre-deployment and the entire
+        // scripted battle. Its 5-minute lifetime applies only while waiting for CJ.
+        if (g_groveAttackPending || g_groveBattleInProgress) return;
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_groveAttackMarkerStartTime) < g_groveAttackMarkerDurationMs) return;
         CRadar::ClearBlip(g_groveAttackBlip);
