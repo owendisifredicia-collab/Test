@@ -40,6 +40,8 @@ namespace {
     int g_groveOffensivePressurePoints = 1;
     int g_groveOffensiveMaxZonesPerTick = 1;
     int g_groveOffensiveCursor = 0;
+    uint32_t g_groveOffensiveIntervalMs = 60000;
+    uint32_t g_lastGroveOffensiveSimulation = 0;
 
     struct InvasionCandidate {
         CZone* groveZone;
@@ -69,6 +71,8 @@ namespace {
         g_groveOffensiveSimulationEnabled = g_config->GetBool("grove_offensive_simulation_enabled", true);
         g_groveOffensivePressurePoints = std::clamp(g_config->GetInt("grove_offensive_pressure_points", 1), 1, 20);
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
+        const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
+        g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
@@ -250,7 +254,25 @@ namespace {
             g_offscreenCursor = groveIndex % (zoneCount - 1);
         }
 
-        // Grove Street off-screen counteroffensive: strengthen Grove density in adjacent rival zones.
+        if (colorsNeedRefresh) {
+            CTheZones::FillZonesWithGangColours(false);
+            logger->Info("Off-screen simulation tick complete: %d territory zone(s) pressured.", affected);
+        }
+    }
+
+    void ProcessGroveOffensivePressure() {
+        if (!g_enabled || !g_groveOffensiveSimulationEnabled) return;
+        const uint32_t now = CTimer::GetTimeInMS();
+        if (static_cast<uint32_t>(now - g_lastGroveOffensiveSimulation) < g_groveOffensiveIntervalMs) return;
+        g_lastGroveOffensiveSimulation = now;
+
+        const int zoneCount = std::clamp((int)CTheZones::TotalNumberOfNavigationZones, 0, 512);
+        const int infoCount = std::clamp((int)CTheZones::TotalNumberOfInfoZones, 0, 512);
+        if (zoneCount <= 1 || infoCount <= 1) return;
+        const CVector playerPos = FindPlayerCoors(0);
+        const float safeDistanceSq = g_offscreenPlayerSafeDistance * g_offscreenPlayerSafeDistance;
+        bool colorsNeedRefresh = false;
+        // Grove Street counteroffensive runs on its own timer, independent of rival invasion timing.
         if (g_groveOffensiveSimulationEnabled) {
             int groveAffected = 0;
             for (int step = 0; step < zoneCount && groveAffected < g_groveOffensiveMaxZonesPerTick; ++step) {
@@ -293,7 +315,7 @@ namespace {
 
         if (colorsNeedRefresh) {
             CTheZones::FillZonesWithGangColours(false);
-            logger->Info("Off-screen simulation tick complete: %d territory zone(s) pressured.", affected);
+            logger->Info("Grove counteroffensive tick complete: %d rival territory zone(s) pressured.", groveAffected);
         }
     }
 
@@ -301,6 +323,7 @@ namespace {
         if (!g_enabled || !g_config) return;
         LogGangStrengthSnapshot();
         ProcessOffscreenTerritoryPressure();
+        ProcessGroveOffensivePressure();
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
             CGangWars::SetGangWarsActive(true);
             if (!g_activationLogged) {
@@ -336,6 +359,7 @@ ON_MOD_LOAD() {
     LoadSettings();
     g_lastInvasionCheck = CTimer::GetTimeInMS();
     g_lastOffscreenSimulation = g_lastInvasionCheck;
+    g_lastGroveOffensiveSimulation = g_lastInvasionCheck;
 
     void* gameHandle = aml->GetLibHandle("libGTASA.so");
     if (gameHandle) {
@@ -353,5 +377,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.0 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.0 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
