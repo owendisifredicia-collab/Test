@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <new>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.5, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.5.1, Owen)
 
 struct CPopulationSpawnShim {
     DECL_FASTCALL_SIMPLE(AddPed, _ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb,
