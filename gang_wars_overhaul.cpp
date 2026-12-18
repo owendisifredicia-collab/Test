@@ -4,12 +4,13 @@
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/other/GangWars.h>
 #include <aml-psdk/game_sa/engine/Zones.h>
+#include <aml-psdk/game_sa/engine/Radar.h>
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.2, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -42,6 +43,8 @@ namespace {
     int g_groveOffensiveCursor = 0;
     uint32_t g_groveOffensiveIntervalMs = 60000;
     uint32_t g_lastGroveOffensiveSimulation = 0;
+    int g_groveAttackBlip = -1;
+    CZone* g_groveAttackMarkedZone = nullptr;
     bool g_defenseTimeoutEnabled = true;
     uint32_t g_defenseTimeoutMs = 300000;
     float g_defenseArrivalRadius = 120.0f;
@@ -270,6 +273,29 @@ namespace {
         }
     }
 
+    void UpdateGroveAttackRadarMarker(CZone* targetZone, float x, float y) {
+        if (!targetZone) return;
+        if (g_groveAttackBlip >= 0 && g_groveAttackMarkedZone == targetZone) return;
+        if (g_groveAttackBlip >= 0) {
+            CRadar::ClearBlip(g_groveAttackBlip);
+            g_groveAttackBlip = -1;
+        }
+        const CVector markerPos(x, y, 10.0f);
+        g_groveAttackBlip = CRadar::SetCoordBlip(
+            BLIP_COORD, markerPos, BLIP_COLOUR_GREEN, BLIP_DISPLAY_BOTH, nullptr
+        );
+        if (g_groveAttackBlip >= 0) {
+            CRadar::SetBlipSprite(g_groveAttackBlip, RADAR_SPRITE_ENEMYATTACK);
+            CRadar::ChangeBlipColour(g_groveAttackBlip, BLIP_COLOUR_GREEN);
+            g_groveAttackMarkedZone = targetZone;
+            logger->Info("Grove attack radar marker created for zone %.8s (blip=%d).",
+                targetZone->m_szLabel, g_groveAttackBlip);
+        } else {
+            g_groveAttackMarkedZone = nullptr;
+            logger->Info("WARNING: unable to allocate a radar blip for Grove counterattack.");
+        }
+    }
+
     void ProcessGroveOffensivePressure() {
         if (!g_enabled || !g_groveOffensiveSimulationEnabled) return;
         const uint32_t now = CTimer::GetTimeInMS();
@@ -316,6 +342,7 @@ namespace {
                 groveDensity = static_cast<uint8_t>(std::min(255, beforeGrove + g_groveOffensivePressurePoints));
                 logger->Info("Grove off-screen counteroffensive: %.8s, Grove density %d->%d, rival density=%d",
                     rivalZone->m_szLabel, beforeGrove, (int)groveDensity, rivalStrength);
+                UpdateGroveAttackRadarMarker(rivalZone, centerX, centerY);
                 colorsNeedRefresh = true;
                 ++groveAffected;
                 g_groveOffensiveCursor = rivalIndex % (zoneCount - 1);
@@ -431,5 +458,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.2 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.3 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
