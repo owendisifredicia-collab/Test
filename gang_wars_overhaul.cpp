@@ -549,7 +549,31 @@ namespace {
                 OnPlayerKilledDuringGroveAttack();
                 return;
             }
+
+            const uint32_t now = CTimer::GetTimeInMS();
+            if (g_groveBattlePedCount < g_groveAttackPedCount &&
+                static_cast<uint32_t>(now - g_lastGroveSquadSpawnAttempt) >= 3000u) {
+                g_lastGroveSquadSpawnAttempt = now;
+                SpawnGroveAttackSquad();
+            }
+            RetargetGroveAttackSquad();
+
+            const int enemyAlive = CountEnemyPedsInGroveBattle();
+            if (g_groveBattleInitialEnemyPedCount > 0 && enemyAlive == 0) {
+                logger->Info("Grove assault won: all defending gang members in %.8s were eliminated.", g_groveBattleZone->m_szLabel);
+                CGangWars::EndGangWar(true);
+                ResolveGroveAttackVictory();
+                ResetGroveAttackState();
+                return;
+            }
+
+            if (CGangWars::State() == 0) {
+                logger->Info("Grove physical battle ended before the target was cleared; no territory strength transferred.");
+                ResetGroveAttackState();
+                return;
+            }
         }
+
         if (g_groveAttackPending && g_grovePendingZone && g_grovePendingInfo &&
             !g_groveBattleInProgress && CGangWars::State() == 0 && CGangWars::State2 == 0) {
             const uint32_t now = CTimer::GetTimeInMS();
@@ -569,23 +593,21 @@ namespace {
                         g_groveBattleZone = g_grovePendingZone;
                         g_groveBattleInfo = g_grovePendingInfo;
                         g_groveBattleInitialStrength = (int)g_groveBattleInfo->m_nGangDensity[1];
+                        g_groveBattleEnemyGang1 = CGangWars::Gang1;
+                        g_groveBattleEnemyGang2 = (CGangWars::Gang2 == 0 || CGangWars::Gang2 == 2)
+                            ? CGangWars::Gang2 : CGangWars::Gang1;
                         g_groveAttackPending = false;
                         g_grovePendingZone = nullptr;
                         g_grovePendingInfo = nullptr;
-                        logger->Info("Native Grove offensive battle started: %.8s, defender=%d.", g_groveBattleZone->m_szLabel, CGangWars::Gang1);
+                        g_groveBattleInitialEnemyPedCount = CountEnemyPedsInGroveBattle();
+                        g_lastGroveSquadSpawnAttempt = now - 3000u;
+                        logger->Info("Native Grove battle started: %.8s, defenders=%d/%d. Deploying at least %d Grove attackers.",
+                            g_groveBattleZone->m_szLabel, g_groveBattleEnemyGang1, g_groveBattleEnemyGang2, g_groveAttackPedCount);
                     } else {
                         logger->Info("Native attack could not start in %.8s; keeping order pending.", g_grovePendingZone->m_szLabel);
                     }
                 }
             }
-        }
-
-        if (g_groveBattleInProgress && CGangWars::State() == 0) {
-            const int currentGrove = g_groveBattleInfo ? (int)g_groveBattleInfo->m_nGangDensity[1] : 0;
-            if (currentGrove > g_groveBattleInitialStrength) ResolveGroveAttackVictory();
-            else logger->Info("Grove physical battle ended without a territory gain: %.8s.",
-                g_groveBattleZone ? g_groveBattleZone->m_szLabel : "UNKNOWN");
-            ResetGroveAttackState();
         }
     }
 
