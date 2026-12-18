@@ -8,7 +8,6 @@
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/other/Pools.h>
-#include <aml-psdk/game_sa/other/Population.h>
 #include <aml-psdk/game_sa/engine/Streaming.h>
 #include <aml-psdk/game_sa/ai/tasks/Task.h>
 #include <algorithm>
@@ -17,6 +16,22 @@
 #include <new>
 
 MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
+
+struct CPopulationSpawnShim {
+    DECL_FASTCALL_SIMPLE(AddPed, _ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb,
+        CPed*, i32 pedType, u32 modelIndex, CVector const& posn, bool makeWander);
+};
+
+struct CPedWeaponShim {
+    using ThisClass = CPedWeaponShim;
+    DECL_THISCALL_HEAD(GiveWeapon, _ZN4CPed10GiveWeaponE11eWeaponTypejb,
+        i32, eWeaponType weaponType, u32 ammo, bool makeCurrent)
+    DECL_THISCALL_TAIL(GiveWeapon, weaponType, ammo, makeCurrent)
+
+    DECL_THISCALL_HEAD(SetCurrentWeapon, _ZN4CPed16SetCurrentWeaponE11eWeaponType,
+        void, eWeaponType weaponType)
+    DECL_THISCALL_TAIL(SetCurrentWeapon, weaponType)
+};
 
 struct CTaskComplexKillPedOnFoot {
     using ThisClass = CTaskComplexKillPedOnFoot;
@@ -568,16 +583,16 @@ namespace {
             const float y = std::clamp(centerY + std::sin(angle) * radius, minY, maxY);
             CVector spawnPos(x, y, playerPos.z);
 
-            CPed* ped = CPopulation::AddPed(PED_TYPE_GANG2, (u32)model, spawnPos, false);
+            CPed* ped = CPopulationSpawnShim::AddPed((i32)PED_TYPE_GANG2, (u32)model, spawnPos, false);
             if (!ped) {
                 logger->Info("Grove member creation failed: model=%d, slot=%d.", model, sequence + 1);
                 continue;
             }
 
             ped->bPartOfAttackWave = true;
-            ped->GiveWeapon(WEAPONTYPE_MICRO_UZI, 500, false);
-            ped->GiveWeapon(WEAPONTYPE_AK47, 500, false);
-            ped->SetCurrentWeapon((sequence % 2) == 0 ? WEAPONTYPE_AK47 : WEAPONTYPE_MICRO_UZI);
+            reinterpret_cast<CPedWeaponShim*>(ped)->GiveWeapon(WEAPONTYPE_MICRO_UZI, 500, false);
+            reinterpret_cast<CPedWeaponShim*>(ped)->GiveWeapon(WEAPONTYPE_AK47, 500, false);
+            reinterpret_cast<CPedWeaponShim*>(ped)->SetCurrentWeapon((sequence % 2) == 0 ? WEAPONTYPE_AK47 : WEAPONTYPE_MICRO_UZI);
 
             const int ref = CPools::GetPedRef(ped);
             if (ref < 0 || IsPedRefInList(g_groveBattlePedRefs, g_groveBattlePedCount, ref)) {
