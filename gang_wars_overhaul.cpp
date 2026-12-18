@@ -11,6 +11,7 @@
 #include <aml-psdk/game_sa/ai/tasks/Task.h>
 #include <algorithm>
 #include <cstdint>
+#include <new>
 
 MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
 
@@ -577,7 +578,12 @@ namespace {
             RetargetGroveAttackSquad();
 
             const int enemyAlive = CountEnemyPedsInGroveBattle();
-            if (g_groveBattleInitialEnemyPedCount > 0 && enemyAlive == 0) {
+            CZone* currentPlayerZone = nullptr;
+            const CVector currentPlayerPos = FindPlayerCoors(0);
+            CTheZones::GetZoneInfo(&currentPlayerPos, &currentPlayerZone);
+            if (g_groveBattlePedCount >= g_groveAttackPedCount &&
+                g_groveBattleInitialEnemyPedCount > 0 && enemyAlive == 0 &&
+                currentPlayerZone == g_groveBattleZone) {
                 logger->Info("Grove assault won: all defending gang members in %.8s were eliminated.", g_groveBattleZone->m_szLabel);
                 CGangWars::EndGangWar(true);
                 ResolveGroveAttackVictory();
