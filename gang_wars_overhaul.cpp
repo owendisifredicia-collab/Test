@@ -45,6 +45,8 @@ namespace {
     uint32_t g_lastGroveOffensiveSimulation = 0;
     int g_groveAttackBlip = -1;
     CZone* g_groveAttackMarkedZone = nullptr;
+    uint32_t g_groveAttackMarkerStartTime = 0;
+    uint32_t g_groveAttackMarkerDurationMs = 300000;
     bool g_defenseTimeoutEnabled = true;
     uint32_t g_defenseTimeoutMs = 300000;
     float g_defenseArrivalRadius = 120.0f;
@@ -82,6 +84,8 @@ namespace {
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
+        const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
+        g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
         g_defenseTimeoutEnabled = g_config->GetBool("defense_timeout_enabled", true);
         const int defenseMinutes = std::clamp(g_config->GetInt("defense_timeout_minutes", 5), 1, 60);
         g_defenseTimeoutMs = static_cast<uint32_t>(defenseMinutes) * 60u * 1000u;
@@ -275,7 +279,10 @@ namespace {
 
     void UpdateGroveAttackRadarMarker(CZone* targetZone, float x, float y) {
         if (!targetZone) return;
-        if (g_groveAttackBlip >= 0 && g_groveAttackMarkedZone == targetZone) return;
+        if (g_groveAttackBlip >= 0 && g_groveAttackMarkedZone == targetZone) {
+            g_groveAttackMarkerStartTime = CTimer::GetTimeInMS();
+            return;
+        }
         if (g_groveAttackBlip >= 0) {
             CRadar::ClearBlip(g_groveAttackBlip);
             g_groveAttackBlip = -1;
@@ -288,12 +295,25 @@ namespace {
             CRadar::SetBlipSprite(g_groveAttackBlip, RADAR_SPRITE_ENEMYATTACK);
             CRadar::ChangeBlipColour(g_groveAttackBlip, BLIP_COLOUR_GREEN);
             g_groveAttackMarkedZone = targetZone;
+            g_groveAttackMarkerStartTime = CTimer::GetTimeInMS();
             logger->Info("Grove attack radar marker created for zone %.8s (blip=%d).",
                 targetZone->m_szLabel, g_groveAttackBlip);
         } else {
             g_groveAttackMarkedZone = nullptr;
+            g_groveAttackMarkerStartTime = 0;
             logger->Info("WARNING: unable to allocate a radar blip for Grove counterattack.");
         }
+    }
+
+    void ProcessGroveAttackRadarMarker() {
+        if (g_groveAttackBlip < 0 || g_groveAttackMarkerStartTime == 0) return;
+        const uint32_t now = CTimer::GetTimeInMS();
+        if (static_cast<uint32_t>(now - g_groveAttackMarkerStartTime) < g_groveAttackMarkerDurationMs) return;
+        CRadar::ClearBlip(g_groveAttackBlip);
+        logger->Info("Grove attack radar marker expired.");
+        g_groveAttackBlip = -1;
+        g_groveAttackMarkedZone = nullptr;
+        g_groveAttackMarkerStartTime = 0;
     }
 
     void ProcessGroveOffensivePressure() {
@@ -404,6 +424,7 @@ namespace {
         LogGangStrengthSnapshot();
         ProcessOffscreenTerritoryPressure();
         ProcessGroveOffensivePressure();
+        ProcessGroveAttackRadarMarker();
         ProcessDefenseTimeout();
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
             CGangWars::SetGangWarsActive(true);
