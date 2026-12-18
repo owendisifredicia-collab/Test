@@ -49,7 +49,6 @@ namespace {
     CZone* g_grovePendingZone = nullptr;
     CZoneInfo* g_grovePendingInfo = nullptr;
     uint32_t g_lastGroveAttackStartAttempt = 0;
-    float g_groveAttackActivationRadius = 150.0f;
     bool g_groveBattleInProgress = false;
     CZone* g_groveBattleZone = nullptr;
     CZoneInfo* g_groveBattleInfo = nullptr;
@@ -97,7 +96,6 @@ namespace {
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
         g_groveAttackStrengthPerTick = std::clamp(g_config->GetInt("grove_attack_strength_per_tick", 5), 1, 50);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
-        g_groveAttackActivationRadius = std::clamp(g_config->GetFloat("grove_attack_activation_radius", 150.0f), 50.0f, 500.0f);
         g_groveAttackFailedStrengthBonus = std::clamp(g_config->GetInt("grove_attack_failed_strength_bonus", 15), 1, 100);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
@@ -416,6 +414,13 @@ namespace {
     }
 
     void ProcessGrovePhysicalAttack() {
+        if (g_groveBattleInProgress) {
+            CPlayerPed* player = FindPlayerPed(0);
+            if (player && player->GetHealth() <= 0.0f) {
+                OnPlayerKilledDuringGroveAttack();
+                return;
+            }
+        }
         if (g_groveAttackPending && g_grovePendingZone && g_grovePendingInfo &&
             !g_groveBattleInProgress && CGangWars::State() == 0 && CGangWars::State2 == 0) {
             const uint32_t now = CTimer::GetTimeInMS();
@@ -424,12 +429,7 @@ namespace {
                 const CVector playerPos = FindPlayerCoors(0);
                 CZone* playerZone = nullptr;
                 CZoneInfo* playerInfo = CTheZones::GetZoneInfo(&playerPos, &playerZone);
-                const float centerX = ((float)g_grovePendingZone->m_fX1 + (float)g_grovePendingZone->m_fX2) * 0.5f;
-                const float centerY = ((float)g_grovePendingZone->m_fY1 + (float)g_grovePendingZone->m_fY2) * 0.5f;
-                const float dx = playerPos.x - centerX;
-                const float dy = playerPos.y - centerY;
-                const bool nearTarget = (dx * dx + dy * dy) <= (g_groveAttackActivationRadius * g_groveAttackActivationRadius);
-                if (nearTarget && playerZone == g_grovePendingZone && playerInfo == g_grovePendingInfo) {
+                if (playerZone == g_grovePendingZone && playerInfo == g_grovePendingInfo) {
                     logger->Info("Player entered Grove attack target %.8s; starting native GTA gang battle.", g_grovePendingZone->m_szLabel);
                     CGangWars::StartOffensiveGangWar();
                     if (CGangWars::State() != 0 &&
@@ -460,8 +460,7 @@ namespace {
         }
     }
 
-    void OnPlayerKilledDuringGroveAttack(CPlayerInfo* info) {
-        (void)info;
+    void OnPlayerKilledDuringGroveAttack() {
         if (!g_groveBattleInProgress || !g_groveBattleInfo || !g_groveBattleZone) return;
         const int defenderGang = (CGangWars::Gang1 == 0 || CGangWars::Gang1 == 2) ? CGangWars::Gang1 : -1;
         if (defenderGang >= 0) {
@@ -581,6 +580,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    Events::playerKillEvent += [](CPlayerInfo* info) { OnPlayerKilledDuringGroveAttack(info); };
     logger->Info("Gang Wars Overhaul 0.5.3 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
