@@ -66,8 +66,8 @@ namespace {
     int g_groveBattleEnemyGang1 = -1;
     int g_groveBattleEnemyGang2 = -1;
     int g_groveBattleInitialEnemyPedCount = 0;
-    int g_groveBattlePedRefs[48]{};
-    int g_groveBattleTargetRefs[48]{};
+    int g_groveBattlePedRefs[80]{};
+    int g_groveBattleTargetRefs[80]{};
     int g_groveBattlePedCount = 0;
     uint32_t g_lastGroveSquadSpawnAttempt = 0;
     int g_groveAttackBlip = -1;
@@ -368,7 +368,7 @@ namespace {
         g_groveBattleInitialEnemyPedCount = 0;
         g_groveBattlePedCount = 0;
         g_lastGroveSquadSpawnAttempt = 0;
-        for (int i = 0; i < 48; ++i) { g_groveBattlePedRefs[i] = 0; g_groveBattleTargetRefs[i] = 0; }
+        for (int i = 0; i < 80; ++i) { g_groveBattlePedRefs[i] = 0; g_groveBattleTargetRefs[i] = 0; }
         g_lastGroveAttackStartAttempt = 0;
         ClearGroveAttackMarker();
     }
@@ -457,6 +457,15 @@ namespace {
         return count;
     }
 
+    int CountLivingGroveAttackPeds() {
+        int count = 0;
+        for (int i = 0; i < g_groveBattlePedCount; ++i) {
+            CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
+            if (ped && ped->GetHealth() > 0.0f) ++count;
+        }
+        return count;
+    }
+
     CPed* FindNearestEnemyPedForGrove(CPed* grovePed) {
         CPedPool* pool = CPools::ms_pPedPool;
         if (!pool || !grovePed) return nullptr;
@@ -502,7 +511,7 @@ namespace {
     }
 
     bool SpawnGroveAttackSquad() {
-        if (g_groveBattlePedCount >= g_groveAttackPedCount) return true;
+        if (CountLivingGroveAttackPeds() >= g_groveAttackPedCount) return true;
         if (!g_groveBattleZone || !g_groveBattleInfo) return false;
         CPedPool* pool = CPools::ms_pPedPool;
         if (!pool) return false;
@@ -533,7 +542,7 @@ namespace {
         }
 
         int newlyTracked = 0;
-        for (int i = 0; i < poolSize && g_groveBattlePedCount < 48; ++i) {
+        for (int i = 0; i < poolSize && g_groveBattlePedCount < 80; ++i) {
             CPed* ped = pool->GetAt(i);
             if (!ped || ped->m_nPedType != 8 || !ped->bPartOfAttackWave) continue;
             const int ref = CPools::GetPedRef(ped);
@@ -560,7 +569,7 @@ namespace {
             }
 
             const uint32_t now = CTimer::GetTimeInMS();
-            if (g_groveBattlePedCount < g_groveAttackPedCount &&
+            if (CountLivingGroveAttackPeds() < g_groveAttackPedCount &&
                 static_cast<uint32_t>(now - g_lastGroveSquadSpawnAttempt) >= 3000u) {
                 g_lastGroveSquadSpawnAttempt = now;
                 SpawnGroveAttackSquad();
