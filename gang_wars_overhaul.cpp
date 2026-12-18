@@ -56,7 +56,7 @@ namespace {
         // PickZoneToAttack selects an eligible Grove territory adjacent to a
         // Ballas/Vagos territory; the native update handles the warning,
         // streamed-in battle, timeout, and territory influence consequences.
-        if (CGangWars::State2 == NO_ATTACK) {
+        if (CGangWars::State2 == 0) {
             CGangWars::StartDefensiveGangWar();
         }
     }
