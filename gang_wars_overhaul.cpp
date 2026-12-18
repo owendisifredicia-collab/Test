@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.2.1, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.2.2, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -16,8 +16,9 @@ namespace {
     bool g_autonomousRivalAttacks = true;
     bool g_enableNativeGangWars = true;
     float g_warDifficulty = 1.0f;
-    uint32_t g_invasionIntervalMs = 900000;
+    uint32_t g_invasionIntervalMs = 300000;
     uint32_t g_lastInvasionCheck = 0;
+    bool g_activationLogged = false;
 
     void LoadSettings() {
         if (!g_config) return;
@@ -36,17 +37,24 @@ namespace {
     void ProcessGangWarsOverhaul() {
         if (!g_enabled || !g_config) return;
 
+        // Use the actual native setter. Directly writing bGangWarsActive skips
+        // territory-color initialization and the native attack timer setup.
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
-            // The vanilla game normally enables gang wars after a story mission.
-            // Enable the native system so scheduled attacks can also run earlier.
-            CGangWars::bGangWarsActive = true;
-            logger->Info("Native gang wars enabled by Gang Wars Overhaul.");
+            CGangWars::SetGangWarsActive(true);
+            if (!g_activationLogged) {
+                logger->Info("Native Gang Wars activated through SetGangWarsActive(true).");
+                g_activationLogged = true;
+            }
+        }
+
+        if (!g_enableNativeGangWars) {
+            g_activationLogged = false;
+            return;
         }
 
         CGangWars::Difficulty = g_warDifficulty;
 
-        if (!g_autonomousRivalAttacks || !g_enableNativeGangWars ||
-            !CGangWars::bGangWarsActive)
+        if (!g_autonomousRivalAttacks || !CGangWars::bGangWarsActive)
             return;
 
         const uint32_t now = CTimer::GetTimeInMS();
@@ -60,17 +68,17 @@ namespace {
 
         g_lastInvasionCheck = now;
 
-        // Do not interrupt an existing gang war or an already-notified attack.
+        // Do not interrupt an existing battle or an already-notified attack.
         if (CGangWars::State2 != 0)
             return;
 
-        logger->Info("Checking for an autonomous rival-gang invasion.");
+        logger->Info("Autonomous rival invasion attempt started.");
         CGangWars::StartDefensiveGangWar();
 
         if (CGangWars::State2 != 0) {
-            logger->Info("Rival-gang invasion successfully scheduled.");
+            logger->Info("Rival-gang invasion accepted by the native game.");
         } else {
-            logger->Info("No eligible Grove territory found for a rival-gang invasion.");
+            logger->Info("Native target picker rejected the invasion. Check adjacent gang territory strength and CJ distance.");
         }
     }
 }
@@ -85,5 +93,5 @@ ON_MOD_LOAD() {
         ProcessGangWarsOverhaul();
     };
 
-    logger->Info("Gang Wars Overhaul 0.2.1 loaded.");
+    logger->Info("Gang Wars Overhaul 0.2.2 loaded.");
 }
