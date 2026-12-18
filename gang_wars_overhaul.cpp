@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <new>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.4, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.5, Owen)
 
 struct CPopulationSpawnShim {
     DECL_FASTCALL_SIMPLE(AddPed, _ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb,
@@ -431,7 +431,7 @@ namespace {
         const int infoCount = std::clamp((int)CTheZones::TotalNumberOfInfoZones, 0, 512);
         if (zoneCount <= 1 || infoCount <= 1) return;
 
-        // Create a strategic order only. The native battle is deferred until the player enters the target.
+        // Create a strategic order only. The visible two-sided battle starts when CJ is within the configured trigger radius.
         for (int step = 0; step < zoneCount; ++step) {
             const int rivalIndex = 1 + ((g_groveOffensiveCursor + step) % (zoneCount - 1));
             CZone* rivalZone = &CTheZones::NavigationZoneArray[rivalIndex];
@@ -529,7 +529,7 @@ namespace {
         return nearest;
     }
 
-    void PrepareGroveCombatPed(CPed* ped, int sequence) {
+    void SetCombatPedFlags(CPed* ped) {
         if (!ped) return;
         ped->bPartOfAttackWave = false;
         ped->bDontFight = false;
@@ -538,6 +538,10 @@ namespace {
         ped->bKindaStayInSamePlace = false;
         ped->bStopAndShoot = true;
         ped->bCrouchWhenScared = false;
+    }
+
+    void EquipCombatPed(CPed* ped, int sequence) {
+        if (!ped) return;
         auto* weapons = reinterpret_cast<CPedWeaponShim*>(ped);
         weapons->GiveWeapon(WEAPONTYPE_MICRO_UZI, 500, false);
         weapons->GiveWeapon(WEAPONTYPE_AK47, 500, false);
@@ -549,8 +553,6 @@ namespace {
             !CTask::FuncProxy_opnewCTask ||
             !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) return;
         auto& taskManager = ped->m_pIntelligence->m_TaskMgr;
-        CTask* active = taskManager.GetActiveTask();
-        if (active && active->GetTaskType() == TASK_COMPLEX_KILL_PED_ON_FOOT) return;
         taskManager.ClearTaskEventResponse();
         void* memory = CTask::Instantiate(0xA8);
         if (!memory) return;
@@ -566,7 +568,7 @@ namespace {
         for (int i = 0; i < g_groveBattlePedCount; ++i) {
             CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
             if (!ped || ped->GetHealth() <= 0.0f) continue;
-            PrepareGroveCombatPed(ped, i);
+            SetCombatPedFlags(ped);
             CPed* enemy = FindNearestTrackedOpponent(ped, g_groveBattleEnemyPedRefs, g_groveBattleEnemyPedCount);
             if (enemy) {
                 const int targetRef = CPools::GetPedRef(enemy);
@@ -583,7 +585,7 @@ namespace {
         for (int i = 0; i < g_groveBattleEnemyPedCount; ++i) {
             CPed* ped = CPools::GetPed(g_groveBattleEnemyPedRefs[i]);
             if (!ped || ped->GetHealth() <= 0.0f) continue;
-            PrepareGroveCombatPed(ped, i + g_groveAttackPedCount);
+            SetCombatPedFlags(ped);
             CPed* target = FindNearestTrackedOpponent(ped, g_groveBattlePedRefs, g_groveBattlePedCount);
             if (target) {
                 const int targetRef = CPools::GetPedRef(target);
@@ -624,7 +626,10 @@ namespace {
         const int before = refCount;
         for (int i = 0; i < 3; ++i) CStreaming::RequestModel(models[i], 2);
         CStreaming::LoadAllRequestedModels(false);
-        for (int slot = refCount; slot < requested && refCount < maxRefs; ++slot) {
+        int attempts = 0;
+        const int maxAttempts = (requested - refCount) * 3 + 3;
+        while (refCount < requested && refCount < maxRefs && attempts++ < maxAttempts) {
+            const int slot = refCount;
             const float angle = (float)(slot * 137) * 0.0174532925f;
             const float radius = 4.0f + (float)(slot % 5) * 1.8f;
             const CVector spawnPos(center.x + std::cos(angle) * radius,
@@ -635,7 +640,8 @@ namespace {
                 logger->Info("Battle ped creation failed: type=%d model=%d slot=%d.", pedType, model, slot + 1);
                 continue;
             }
-            PrepareGroveCombatPed(ped, slot);
+            SetCombatPedFlags(ped);
+            EquipCombatPed(ped, slot);
             const int ref = CPools::GetPedRef(ped);
             if (ref < 0 || IsPedRefInList(refs, refCount, ref)) {
                 logger->Info("Battle ped tracking failed: type=%d model=%d.", pedType, model);
@@ -874,5 +880,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.4 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.5 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
