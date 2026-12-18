@@ -45,7 +45,10 @@ namespace {
         g_warDifficulty = std::clamp(g_config->GetFloat("war_difficulty", 1.0f), 0.1f, 5.0f);
         g_maxZoneDistance = std::clamp(g_config->GetFloat("max_zone_distance", 10.0f), 1.0f, 50.0f);
         g_minEnemyStrength = std::clamp(g_config->GetInt("min_enemy_strength", 20), 1, 100);
-        g_minGroveStrength = std::clamp(g_config->GetInt("min_grove_strength", 16), 1, 100);\n        g_debugGangStrength = g_config->GetBool("debug_gang_strength", true);\n        const int debugSeconds = std::clamp(g_config->GetInt("gang_strength_debug_interval_seconds", 30), 5, 600);\n        g_strengthDebugIntervalMs = static_cast<uint32_t>(debugSeconds) * 1000u;
+        g_minGroveStrength = std::clamp(g_config->GetInt("min_grove_strength", 16), 1, 100);
+        g_debugGangStrength = g_config->GetBool("debug_gang_strength", true);
+        const int debugSeconds = std::clamp(g_config->GetInt("gang_strength_debug_interval_seconds", 30), 5, 600);
+        g_strengthDebugIntervalMs = static_cast<uint32_t>(debugSeconds) * 1000u;
         const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
