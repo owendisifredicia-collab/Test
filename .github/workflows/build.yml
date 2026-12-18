@@ -1,4 +1,4 @@
-name: Build Living City AML
+name: Build Gang Wars Overhaul AML
 on:
   push:
     branches: [ "main" ]
@@ -25,17 +25,17 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/DimNih/Realism-Action-GTASA.git /tmp/psdk
           cp -R /tmp/psdk/aml-psdk ./aml-psdk
-      - name: Build ARM64 plugins
+      - name: Build ARM64 plugin
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
       - name: Package mod and editable config
         run: |
           mkdir -p package/mods package/configs
-          cp output/arm64-v8a/libLivingCity.so package/mods/
-          cp configs/net.owen.livingcity.ini package/configs/
+          cp output/arm64-v8a/libGangWarsOverhaul.so package/mods/
+          cp configs/GangWarsOverhaul.ini package/configs/
       - name: Upload install package
         uses: actions/upload-artifact@v4
         with:
-          name: LivingCity-AML-ARM64
+          name: GangWarsOverhaul-AML-ARM64
           path: package/
           if-no-files-found: error
