@@ -12,6 +12,7 @@
 #include <aml-psdk/game_sa/engine/Streaming.h>
 #include <aml-psdk/game_sa/ai/tasks/Task.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <new>
 
