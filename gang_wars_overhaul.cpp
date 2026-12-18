@@ -45,6 +45,16 @@ namespace {
     int g_groveOffensiveCursor = 0;
     uint32_t g_groveOffensiveIntervalMs = 60000;
     uint32_t g_lastGroveOffensiveSimulation = 0;
+    bool g_groveAttackPending = false;
+    CZone* g_grovePendingZone = nullptr;
+    CZoneInfo* g_grovePendingInfo = nullptr;
+    uint32_t g_lastGroveAttackStartAttempt = 0;
+    float g_groveAttackActivationRadius = 150.0f;
+    bool g_groveBattleInProgress = false;
+    CZone* g_groveBattleZone = nullptr;
+    CZoneInfo* g_groveBattleInfo = nullptr;
+    int g_groveBattleInitialStrength = 0;
+    int g_groveAttackFailedStrengthBonus = 15;
     int g_groveAttackBlip = -1;
     CZone* g_groveAttackMarkedZone = nullptr;
     uint32_t g_groveAttackMarkerStartTime = 0;
@@ -87,6 +97,8 @@ namespace {
         g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
         g_groveAttackStrengthPerTick = std::clamp(g_config->GetInt("grove_attack_strength_per_tick", 5), 1, 50);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
+        g_groveAttackActivationRadius = std::clamp(g_config->GetFloat("grove_attack_activation_radius", 150.0f), 50.0f, 500.0f);
+        g_groveAttackFailedStrengthBonus = std::clamp(g_config->GetInt("grove_attack_failed_strength_bonus", 15), 1, 100);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
         g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
@@ -320,8 +332,27 @@ namespace {
         g_groveAttackMarkerStartTime = 0;
     }
 
+    void ClearGroveAttackMarker() {
+        if (g_groveAttackBlip >= 0) CRadar::ClearBlip(g_groveAttackBlip);
+        g_groveAttackBlip = -1;
+        g_groveAttackMarkedZone = nullptr;
+        g_groveAttackMarkerStartTime = 0;
+    }
+
+    void ResetGroveAttackState() {
+        g_groveAttackPending = false;
+        g_grovePendingZone = nullptr;
+        g_grovePendingInfo = nullptr;
+        g_groveBattleInProgress = false;
+        g_groveBattleZone = nullptr;
+        g_groveBattleInfo = nullptr;
+        g_groveBattleInitialStrength = 0;
+        g_lastGroveAttackStartAttempt = 0;
+        ClearGroveAttackMarker();
+    }
+
     void ProcessGroveOffensivePressure() {
-        if (!g_enabled || !g_groveOffensiveSimulationEnabled) return;
+        if (!g_enabled || !g_groveOffensiveSimulationEnabled || g_groveAttackPending || g_groveBattleInProgress) return;
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_lastGroveOffensiveSimulation) < g_groveOffensiveIntervalMs) return;
         g_lastGroveOffensiveSimulation = now;
@@ -329,76 +360,119 @@ namespace {
         const int zoneCount = std::clamp((int)CTheZones::TotalNumberOfNavigationZones, 0, 512);
         const int infoCount = std::clamp((int)CTheZones::TotalNumberOfInfoZones, 0, 512);
         if (zoneCount <= 1 || infoCount <= 1) return;
-        const CVector playerPos = FindPlayerCoors(0);
-        const float safeDistanceSq = g_offscreenPlayerSafeDistance * g_offscreenPlayerSafeDistance;
-        bool colorsNeedRefresh = false;
-        int groveAffected = 0;
-        // Grove Street counteroffensive runs on its own timer, independent of rival invasion timing.
-        if (g_groveOffensiveSimulationEnabled) {
-            for (int step = 0; step < zoneCount && groveAffected < g_groveOffensiveMaxZonesPerTick; ++step) {
-                const int rivalIndex = 1 + ((g_groveOffensiveCursor + step) % (zoneCount - 1));
-                CZone* rivalZone = &CTheZones::NavigationZoneArray[rivalIndex];
-                const int rivalInfoIndex = rivalZone->m_nZoneExtraIndexInfo;
-                if (rivalInfoIndex <= 0 || rivalInfoIndex >= infoCount) continue;
-                CZoneInfo* rivalInfo = &CTheZones::ZoneInfoArray[rivalInfoIndex];
-                const int rivalStrength = (int)rivalInfo->m_nGangDensity[0] + (int)rivalInfo->m_nGangDensity[2];
-                if (rivalStrength == 0) continue;
-                const float centerX = ((float)rivalZone->m_fX1 + (float)rivalZone->m_fX2) * 0.5f;
-                const float centerY = ((float)rivalZone->m_fY1 + (float)rivalZone->m_fY2) * 0.5f;
-                const float playerDx = centerX - playerPos.x;
-                const float playerDy = centerY - playerPos.y;
-                if ((playerDx * playerDx + playerDy * playerDy) <= safeDistanceSq) continue;
 
-                int strongestGrove = 0;
-                for (int groveIndex = 1; groveIndex < zoneCount; ++groveIndex) {
-                    if (groveIndex == rivalIndex) continue;
-                    CZone* candidateGrove = &CTheZones::NavigationZoneArray[groveIndex];
-                    if (CTheZones::Calc2DDistanceBetween2Zones(candidateGrove, rivalZone) >= g_maxZoneDistance) continue;
-                    const int sourceInfoIndex = candidateGrove->m_nZoneExtraIndexInfo;
-                    if (sourceInfoIndex <= 0 || sourceInfoIndex >= infoCount) continue;
-                    CZoneInfo* sourceInfo = &CTheZones::ZoneInfoArray[sourceInfoIndex];
-                    strongestGrove = std::max(strongestGrove, (int)sourceInfo->m_nGangDensity[1]);
+        // Create a strategic order only. The native battle is deferred until the player enters the target.
+        for (int step = 0; step < zoneCount; ++step) {
+            const int rivalIndex = 1 + ((g_groveOffensiveCursor + step) % (zoneCount - 1));
+            CZone* rivalZone = &CTheZones::NavigationZoneArray[rivalIndex];
+            const int rivalInfoIndex = rivalZone->m_nZoneExtraIndexInfo;
+            if (rivalInfoIndex <= 0 || rivalInfoIndex >= infoCount) continue;
+            CZoneInfo* rivalInfo = &CTheZones::ZoneInfoArray[rivalInfoIndex];
+            const int rivalStrength = (int)rivalInfo->m_nGangDensity[0] + (int)rivalInfo->m_nGangDensity[2];
+            if (rivalStrength < g_minEnemyStrength) continue;
+
+            const float centerX = ((float)rivalZone->m_fX1 + (float)rivalZone->m_fX2) * 0.5f;
+            const float centerY = ((float)rivalZone->m_fY1 + (float)rivalZone->m_fY2) * 0.5f;
+            int strongestGrove = 0;
+            for (int groveIndex = 1; groveIndex < zoneCount; ++groveIndex) {
+                if (groveIndex == rivalIndex) continue;
+                CZone* candidateGrove = &CTheZones::NavigationZoneArray[groveIndex];
+                if (CTheZones::Calc2DDistanceBetween2Zones(candidateGrove, rivalZone) >= g_maxZoneDistance) continue;
+                const int sourceInfoIndex = candidateGrove->m_nZoneExtraIndexInfo;
+                if (sourceInfoIndex <= 0 || sourceInfoIndex >= infoCount) continue;
+                CZoneInfo* sourceInfo = &CTheZones::ZoneInfoArray[sourceInfoIndex];
+                strongestGrove = std::max(strongestGrove, (int)sourceInfo->m_nGangDensity[1]);
+            }
+            if (strongestGrove < g_minGroveStrength) continue;
+
+            g_grovePendingZone = rivalZone;
+            g_grovePendingInfo = rivalInfo;
+            g_groveAttackPending = true;
+            g_groveOffensiveCursor = rivalIndex % (zoneCount - 1);
+            UpdateGroveAttackRadarMarker(rivalZone, centerX, centerY);
+            logger->Info("Grove attack order created for %.8s. Waiting for player to enter target zone.", rivalZone->m_szLabel);
+            return;
+        }
+    }
+
+    void ResolveGroveAttackVictory() {
+        if (!g_groveBattleInfo || !g_groveBattleZone) return;
+        uint8_t& ballas = g_groveBattleInfo->m_nGangDensity[0];
+        uint8_t& vagos = g_groveBattleInfo->m_nGangDensity[2];
+        uint8_t& grove = g_groveBattleInfo->m_nGangDensity[1];
+        uint8_t* defender = (ballas >= vagos) ? &ballas : &vagos;
+        const int transfer = std::min((int)*defender, g_groveAttackStrengthPerTick);
+        *defender = static_cast<uint8_t>((int)*defender - transfer);
+        grove = static_cast<uint8_t>(std::min(255, (int)grove + transfer));
+        if ((int)ballas + (int)vagos == 0) {
+            grove = 100;
+            logger->Info("GROVE WON PHYSICAL BATTLE: %.8s is now Grove territory.", g_groveBattleZone->m_szLabel);
+        } else {
+            logger->Info("Grove physical battle won: %.8s, strength transferred=%d, rival remaining=%d.",
+                g_groveBattleZone->m_szLabel, transfer, (int)ballas + (int)vagos);
+        }
+        CTheZones::FillZonesWithGangColours(false);
+    }
+
+    void ProcessGrovePhysicalAttack() {
+        if (g_groveAttackPending && g_grovePendingZone && g_grovePendingInfo &&
+            !g_groveBattleInProgress && CGangWars::State() == 0 && CGangWars::State2 == 0) {
+            const uint32_t now = CTimer::GetTimeInMS();
+            if (static_cast<uint32_t>(now - g_lastGroveAttackStartAttempt) >= 3000u) {
+                g_lastGroveAttackStartAttempt = now;
+                const CVector playerPos = FindPlayerCoors(0);
+                CZone* playerZone = nullptr;
+                CZoneInfo* playerInfo = CTheZones::GetZoneInfo(&playerPos, &playerZone);
+                const float centerX = ((float)g_grovePendingZone->m_fX1 + (float)g_grovePendingZone->m_fX2) * 0.5f;
+                const float centerY = ((float)g_grovePendingZone->m_fY1 + (float)g_grovePendingZone->m_fY2) * 0.5f;
+                const float dx = playerPos.x - centerX;
+                const float dy = playerPos.y - centerY;
+                const bool nearTarget = (dx * dx + dy * dy) <= (g_groveAttackActivationRadius * g_groveAttackActivationRadius);
+                if (nearTarget && playerZone == g_grovePendingZone && playerInfo == g_grovePendingInfo) {
+                    logger->Info("Player entered Grove attack target %.8s; starting native GTA gang battle.", g_grovePendingZone->m_szLabel);
+                    CGangWars::StartOffensiveGangWar();
+                    if (CGangWars::State() != 0 &&
+                        (CGangWars::Gang1 == 0 || CGangWars::Gang1 == 2) &&
+                        CGangWars::pZoneInfoToFightOver == g_grovePendingInfo) {
+                        CGangWars::Difficulty = g_warDifficulty;
+                        g_groveBattleInProgress = true;
+                        g_groveBattleZone = g_grovePendingZone;
+                        g_groveBattleInfo = g_grovePendingInfo;
+                        g_groveBattleInitialStrength = (int)g_groveBattleInfo->m_nGangDensity[1];
+                        g_groveAttackPending = false;
+                        g_grovePendingZone = nullptr;
+                        g_grovePendingInfo = nullptr;
+                        logger->Info("Native Grove offensive battle started: %.8s, defender=%d.", g_groveBattleZone->m_szLabel, CGangWars::Gang1);
+                    } else {
+                        logger->Info("Native attack could not start in %.8s; keeping order pending.", g_grovePendingZone->m_szLabel);
+                    }
                 }
-                if (strongestGrove < g_minGroveStrength) continue;
-
-                // Attack only actual Ballas/Vagos territory bordering Grove.
-                uint8_t& ballasDensity = rivalInfo->m_nGangDensity[0];
-                uint8_t& vagosDensity = rivalInfo->m_nGangDensity[2];
-                uint8_t& groveDensity = rivalInfo->m_nGangDensity[1];
-                const int beforeBallas = (int)ballasDensity;
-                const int beforeVagos = (int)vagosDensity;
-                const int beforeGrove = (int)groveDensity;
-                uint8_t* defenderDensity = (ballasDensity >= vagosDensity) ? &ballasDensity : &vagosDensity;
-                const int defenderBefore = (int)*defenderDensity;
-                const int damage = std::min(defenderBefore, g_groveAttackStrengthPerTick);
-                *defenderDensity = static_cast<uint8_t>(defenderBefore - damage);
-                groveDensity = static_cast<uint8_t>(std::min(255, beforeGrove + damage));
-
-                const int remainingRivals = (int)ballasDensity + (int)vagosDensity;
-                bool captured = (remainingRivals == 0);
-                if (captured) {
-                    // Make the ownership change unambiguous for the game's gang-colour overlay.
-                    groveDensity = 100;
-                    ballasDensity = 0;
-                    vagosDensity = 0;
-                    logger->Info("GROVE TERRITORY CAPTURED: %.8s (Ballas %d->0, Vagos %d->0, Grove=%d)",
-                        rivalZone->m_szLabel, beforeBallas, beforeVagos, (int)groveDensity);
-                } else {
-                    logger->Info("Grove attack progress: %.8s, Ballas %d->%d, Vagos %d->%d, Grove %d->%d",
-                        rivalZone->m_szLabel, beforeBallas, (int)ballasDensity,
-                        beforeVagos, (int)vagosDensity, beforeGrove, (int)groveDensity);
-                }
-                UpdateGroveAttackRadarMarker(rivalZone, centerX, centerY);
-                colorsNeedRefresh = true;
-                ++groveAffected;
-                g_groveOffensiveCursor = rivalIndex % (zoneCount - 1);
             }
         }
 
-        if (colorsNeedRefresh) CTheZones::FillZonesWithGangColours(false);
-        if (groveAffected > 0) {
-            logger->Info("Grove counteroffensive tick complete: %d rival territory zone(s) pressured.", groveAffected);
+        if (g_groveBattleInProgress && CGangWars::State() == 0) {
+            const int currentGrove = g_groveBattleInfo ? (int)g_groveBattleInfo->m_nGangDensity[1] : 0;
+            if (currentGrove > g_groveBattleInitialStrength) ResolveGroveAttackVictory();
+            else logger->Info("Grove physical battle ended without a territory gain: %.8s.",
+                g_groveBattleZone ? g_groveBattleZone->m_szLabel : "UNKNOWN");
+            ResetGroveAttackState();
         }
+    }
+
+    void OnPlayerKilledDuringGroveAttack(CPlayerInfo* info) {
+        (void)info;
+        if (!g_groveBattleInProgress || !g_groveBattleInfo || !g_groveBattleZone) return;
+        const int defenderGang = (CGangWars::Gang1 == 0 || CGangWars::Gang1 == 2) ? CGangWars::Gang1 : -1;
+        if (defenderGang >= 0) {
+            uint8_t& defenderDensity = g_groveBattleInfo->m_nGangDensity[defenderGang];
+            const int before = (int)defenderDensity;
+            defenderDensity = static_cast<uint8_t>(std::min(255, before + g_groveAttackFailedStrengthBonus));
+            logger->Info("PLAYER DIED DURING GROVE ATTACK: %.8s, defender strength %d->%d.",
+                g_groveBattleZone->m_szLabel, before, (int)defenderDensity);
+            CTheZones::FillZonesWithGangColours(false);
+        }
+        CGangWars::EndGangWar(true);
+        ResetGroveAttackState();
     }
 
     void ProcessDefenseTimeout() {
@@ -450,6 +524,7 @@ namespace {
         LogGangStrengthSnapshot();
         ProcessOffscreenTerritoryPressure();
         ProcessGroveOffensivePressure();
+        ProcessGrovePhysicalAttack();
         ProcessGroveAttackRadarMarker();
         ProcessDefenseTimeout();
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
@@ -468,7 +543,7 @@ namespace {
         const uint32_t now = CTimer::GetTimeInMS();
         if (static_cast<uint32_t>(now - g_lastInvasionCheck) < g_invasionIntervalMs) return;
         g_lastInvasionCheck = now;
-        if (CGangWars::State2 != 0) return;
+        if (CGangWars::State2 != 0 || CGangWars::State() != 0 || g_groveBattleInProgress) return;
 
         logger->Info("Autonomous rival invasion: searching valid adjacent territories. Hook=%d", g_hookInstalled ? 1 : 0);
         CGangWars::StartDefensiveGangWar();
@@ -505,5 +580,6 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
+    Events::playerKillEvent += [](CPlayerInfo* info) { OnPlayerKilledDuringGroveAttack(info); };
     logger->Info("Gang Wars Overhaul 0.5.3 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
