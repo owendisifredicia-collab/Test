@@ -514,6 +514,11 @@ namespace {
 
     bool SpawnGroveAttackSquad() {
         if (CountLivingGroveAttackPeds() >= g_groveAttackPedCount) return true;
+        if (!CTask::FuncProxy_opnewCTask ||
+            !CTaskComplexKillPedOnFoot::FuncProxy_ctorCTaskComplexKillPedOnFoot) {
+            logger->Info("Grove squad deployment blocked: native task allocator/constructor symbol is unavailable.");
+            return false;
+        }
         if (!g_groveBattleZone || !g_groveBattleInfo) return false;
         CPedPool* pool = CPools::ms_pPedPool;
         if (!pool) return false;
