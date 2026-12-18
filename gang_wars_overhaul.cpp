@@ -14,6 +14,12 @@
 
 MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
 
+DECL_CLASS_BASED(CTaskComplexKillPedOnFoot, CTask)
+    DECL_CTORCALL_ARG_HEAD(CTaskComplexKillPedOnFoot, _ZN25CTaskComplexKillPedOnFootC2EP4CPedijjji,
+        CPed* target, i32 time, u32 duckingConditions, u32 timeToDuck, u32 duckChance, i32 competence)
+    DECL_CTORCALL_ARG_TAIL(target, time, duckingConditions, timeToDuck, duckChance, competence)
+DECL_CLASS_END()
+
 namespace {
     Config* g_config = nullptr;
 
@@ -61,6 +67,7 @@ namespace {
     int g_groveBattleEnemyGang2 = -1;
     int g_groveBattleInitialEnemyPedCount = 0;
     int g_groveBattlePedRefs[48]{};
+    int g_groveBattleTargetRefs[48]{};
     int g_groveBattlePedCount = 0;
     uint32_t g_lastGroveSquadSpawnAttempt = 0;
     int g_groveAttackBlip = -1;
@@ -361,7 +368,7 @@ namespace {
         g_groveBattleInitialEnemyPedCount = 0;
         g_groveBattlePedCount = 0;
         g_lastGroveSquadSpawnAttempt = 0;
-        for (int i = 0; i < 48; ++i) g_groveBattlePedRefs[i] = 0;
+        for (int i = 0; i < 48; ++i) { g_groveBattlePedRefs[i] = 0; g_groveBattleTargetRefs[i] = 0; }
         g_lastGroveAttackStartAttempt = 0;
         ClearGroveAttackMarker();
     }
@@ -480,21 +487,17 @@ namespace {
         for (int i = 0; i < g_groveBattlePedCount; ++i) {
             CPed* ped = CPools::GetPed(g_groveBattlePedRefs[i]);
             if (!ped || ped->GetHealth() <= 0.0f || !ped->m_pIntelligence) continue;
-            CTask* task = ped->m_pIntelligence->m_TaskMgr.GetActiveTask();
-            if (!task || task->GetTaskType() != TASK_COMPLEX_KILL_PED_ON_FOOT) continue;
 
-            CEntity** targetSlot = reinterpret_cast<CEntity**>(reinterpret_cast<uint8_t*>(task) + 0x10);
-            CEntity* currentTarget = *targetSlot;
-            if (currentTarget && currentTarget != FindPlayerPed(0)) {
-                CPed* currentPed = currentTarget->IsPed() ? currentTarget->AsPed() : nullptr;
-                if (IsEnemyPedInGroveBattle(currentPed)) continue;
-            }
+            CPed* currentTarget = CPools::GetPed(g_groveBattleTargetRefs[i]);
+            if (IsEnemyPedInGroveBattle(currentTarget)) continue;
 
             CPed* enemy = FindNearestEnemyPedForGrove(ped);
             if (!enemy || enemy == ped) continue;
-            if (currentTarget) currentTarget->CleanUpOldReference(targetSlot);
-            *targetSlot = enemy;
-            enemy->RegisterReference(targetSlot);
+            void* taskMemory = CTask::operator new(0xA8);
+            if (!taskMemory) continue;
+            auto* task = ::new (taskMemory) CTaskComplexKillPedOnFoot(enemy, -1, 0, 0, 0, 2);
+            ped->m_pIntelligence->m_TaskMgr.SetTask(task, TASK_PRIMARY_PRIMARY, true);
+            g_groveBattleTargetRefs[i] = CPools::GetPedRef(enemy);
         }
     }
 
