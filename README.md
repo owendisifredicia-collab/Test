@@ -1,5 +1,11 @@
 # Gang Wars Overhaul — GTA SA Android AML
 
+## 0.5.0
+- Adds configurable off-screen Grove counteroffensive pressure against adjacent Ballas/Vagos territories.
+- Grove density gradually increases in rival zones when CJ is outside the safe radius; processing is limited per simulation tick.
+- Adds startup diagnostics reporting whether Grove counteroffensive simulation is enabled.
+- This is strategic territory-density simulation, not visible autonomous NPC battle waves.
+
 ## 0.4.0
 - Adds configurable off-screen territory pressure: rival gangs can gradually increase their density in Grove-influenced zones when CJ is outside the configured safe radius.
 - Pressure is applied to a limited number of zones per simulation tick and uses adjacent Ballas/Vagos zones as the source.
@@ -40,6 +46,9 @@ Edit `GangWarsOverhaul.ini` in AML's config location, then restart the game.
 - `offscreen_pressure_points`: enemy density added per affected territory per tick (1–20).
 - `offscreen_max_zones_per_tick`: maximum territories pressured per tick (1–10).
 - `offscreen_player_safe_distance`: minimum distance from CJ before a territory can be simulated.
+- `grove_offensive_simulation_enabled`: enable Grove Street off-screen counteroffensive pressure.
+- `grove_offensive_pressure_points`: Grove density added per affected rival territory per tick (1–20).
+- `grove_offensive_max_zones_per_tick`: maximum rival territories pressured by Grove per tick (1–10).
 
 The diagnostic snapshot is written to the AML log, not drawn as an on-screen HUD overlay. Slots are shown as raw indices 0–9 to avoid assigning incorrect gang names.
 
