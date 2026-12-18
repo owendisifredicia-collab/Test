@@ -20,6 +20,7 @@ jobs:
           cp -R /tmp/aml/mod include/
           cp /tmp/aml/mod/logger.cpp mod/logger.cpp
           cp /tmp/aml/mod/logger.h mod/logger.h
+          cp /tmp/aml/mod/config.cpp mod/config.cpp
       - name: Get GTA SA 2.10 ARM64 plugin SDK headers
         run: |
           git clone --depth 1 https://github.com/DimNih/Realism-Action-GTASA.git /tmp/psdk
