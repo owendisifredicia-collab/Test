@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.4.1, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.0, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -36,6 +36,10 @@ namespace {
     int g_offscreenMaxZonesPerTick = 1;
     float g_offscreenPlayerSafeDistance = 250.0f;
     int g_offscreenCursor = 0;
+    bool g_groveOffensiveSimulationEnabled = true;
+    int g_groveOffensivePressurePoints = 1;
+    int g_groveOffensiveMaxZonesPerTick = 1;
+    int g_groveOffensiveCursor = 0;
 
     struct InvasionCandidate {
         CZone* groveZone;
@@ -62,6 +66,9 @@ namespace {
         g_offscreenPressurePoints = std::clamp(g_config->GetInt("offscreen_pressure_points", 1), 1, 20);
         g_offscreenMaxZonesPerTick = std::clamp(g_config->GetInt("offscreen_max_zones_per_tick", 1), 1, 10);
         g_offscreenPlayerSafeDistance = std::clamp(g_config->GetFloat("offscreen_player_safe_distance", 250.0f), 0.0f, 5000.0f);
+        g_groveOffensiveSimulationEnabled = g_config->GetBool("grove_offensive_simulation_enabled", true);
+        g_groveOffensivePressurePoints = std::clamp(g_config->GetInt("grove_offensive_pressure_points", 1), 1, 20);
+        g_groveOffensiveMaxZonesPerTick = std::clamp(g_config->GetInt("grove_offensive_max_zones_per_tick", 1), 1, 10);
         const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
@@ -243,6 +250,47 @@ namespace {
             g_offscreenCursor = groveIndex % (zoneCount - 1);
         }
 
+        // Grove Street off-screen counteroffensive: strengthen Grove density in adjacent rival zones.
+        if (g_groveOffensiveSimulationEnabled) {
+            int groveAffected = 0;
+            for (int step = 0; step < zoneCount && groveAffected < g_groveOffensiveMaxZonesPerTick; ++step) {
+                const int rivalIndex = 1 + ((g_groveOffensiveCursor + step) % (zoneCount - 1));
+                CZone* rivalZone = &CTheZones::NavigationZoneArray[rivalIndex];
+                const int rivalInfoIndex = rivalZone->m_nZoneExtraIndexInfo;
+                if (rivalInfoIndex <= 0 || rivalInfoIndex >= infoCount) continue;
+                CZoneInfo* rivalInfo = &CTheZones::ZoneInfoArray[rivalInfoIndex];
+                const int rivalStrength = (int)rivalInfo->m_nGangDensity[0] + (int)rivalInfo->m_nGangDensity[2];
+                if (rivalStrength == 0) continue;
+                const float centerX = ((float)rivalZone->m_fX1 + (float)rivalZone->m_fX2) * 0.5f;
+                const float centerY = ((float)rivalZone->m_fY1 + (float)rivalZone->m_fY2) * 0.5f;
+                const float playerDx = centerX - playerPos.x;
+                const float playerDy = centerY - playerPos.y;
+                if ((playerDx * playerDx + playerDy * playerDy) <= safeDistanceSq) continue;
+
+                int strongestGrove = 0;
+                for (int groveIndex = 1; groveIndex < zoneCount; ++groveIndex) {
+                    if (groveIndex == rivalIndex) continue;
+                    CZone* candidateGrove = &CTheZones::NavigationZoneArray[groveIndex];
+                    if (CTheZones::Calc2DDistanceBetween2Zones(candidateGrove, rivalZone) >= g_maxZoneDistance) continue;
+                    const int sourceInfoIndex = candidateGrove->m_nZoneExtraIndexInfo;
+                    if (sourceInfoIndex <= 0 || sourceInfoIndex >= infoCount) continue;
+                    CZoneInfo* sourceInfo = &CTheZones::ZoneInfoArray[sourceInfoIndex];
+                    strongestGrove = std::max(strongestGrove, (int)sourceInfo->m_nGangDensity[1]);
+                }
+                if (strongestGrove < g_minGroveStrength) continue;
+
+                const int beforeGrove = (int)rivalInfo->m_nGangDensity[1];
+                uint8_t& groveDensity = rivalInfo->m_nGangDensity[1];
+                groveDensity = static_cast<uint8_t>(std::min(255, beforeGrove + g_groveOffensivePressurePoints));
+                logger->Info("Grove off-screen counteroffensive: %.8s, Grove density %d->%d, rival density=%d",
+                    rivalZone->m_szLabel, beforeGrove, (int)groveDensity, rivalStrength);
+                colorsNeedRefresh = true;
+                ++groveAffected;
+                g_groveOffensiveCursor = rivalIndex % (zoneCount - 1);
+            }
+            if (groveAffected > 0) logger->Info("Grove counteroffensive tick complete: %d rival territory zone(s) pressured.", groveAffected);
+        }
+
         if (colorsNeedRefresh) {
             CTheZones::FillZonesWithGangColours(false);
             logger->Info("Off-screen simulation tick complete: %d territory zone(s) pressured.", affected);
@@ -305,5 +353,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.4.1 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.0 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
