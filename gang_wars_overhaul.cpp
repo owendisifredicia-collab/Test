@@ -15,11 +15,12 @@
 
 MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.3, Owen)
 
-DECL_CLASS_BASED(CTaskComplexKillPedOnFoot, CTask)
+struct CTaskComplexKillPedOnFoot {
+    using ThisClass = CTaskComplexKillPedOnFoot;
     DECL_CTORCALL_ARG_HEAD(CTaskComplexKillPedOnFoot, _ZN25CTaskComplexKillPedOnFootC2EP4CPedijjji,
         CPed* target, i32 time, u32 duckingConditions, u32 timeToDuck, u32 duckChance, i32 competence)
     DECL_CTORCALL_ARG_TAIL(target, time, duckingConditions, timeToDuck, duckChance, competence)
-DECL_CLASS_END()
+};
 
 namespace {
     Config* g_config = nullptr;
@@ -506,7 +507,7 @@ namespace {
             void* taskMemory = CTask::Instantiate(0xA8);
             if (!taskMemory) continue;
             auto* task = ::new (taskMemory) CTaskComplexKillPedOnFoot(enemy, -1, 0, 0, 0, 2);
-            ped->m_pIntelligence->m_TaskMgr.SetTask(task, TASK_PRIMARY_PRIMARY, true);
+            ped->m_pIntelligence->m_TaskMgr.SetTask(reinterpret_cast<CTask*>(task), TASK_PRIMARY_PRIMARY, true);
             g_groveBattleTargetRefs[i] = CPools::GetPedRef(enemy);
         }
     }
