@@ -1,5 +1,6 @@
 #include <mod/amlmod.h>
 #include <mod/logger.h>
+#include <mod/config.h>
 
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/base/Timer.h>
@@ -13,18 +14,37 @@
 #include <cstdlib>
 #include <cmath>
 
-MYMOD(net.owen.livingcity, Living City, 0.4, Owen)
+MYMODCFG(net.owen.livingcity, Living City, 0.5, Owen)
 NEEDGAME(com.rockstargames.gtasa)
 
 namespace {
     constexpr int kCivilianModels[] = { 7, 9, 10, 11, 12, 13 };
     constexpr int kPoliceModels[] = { 280, 281, 282, 283 };
-    constexpr int kMaxPeds = 5;
-    constexpr int kMaxPolice = 2;
-    constexpr unsigned int kSpawnDelayMs = 14000;
-    constexpr float kSpawnMinDistance = 30.0f;
-    constexpr float kSpawnMaxDistance = 42.0f;
-    constexpr float kCleanupDistance = 90.0f;
+    struct LivingCityConfig {
+        bool enabled = true;
+        int maxPeds = 8;
+        int maxPolice = 3;
+        int policeChance = 25;
+        unsigned int spawnDelayMs = 10000;
+        float spawnMinDistance = 28.0f;
+        float spawnMaxDistance = 42.0f;
+        float cleanupDistance = 100.0f;
+    };
+
+    LivingCityConfig g_config;
+
+    void LoadConfig() {
+        cfg->Init();
+        g_config.enabled = cfg->GetBool("Enable", true, "General");
+        g_config.maxPeds = clampint(0, 20, cfg->GetInt("MaxAmbientPeds", 8, "Population"));
+        g_config.maxPolice = clampint(0, 10, cfg->GetInt("MaxPolice", 3, "Population"));
+        g_config.policeChance = clampint(0, 100, cfg->GetInt("PoliceSpawnChancePercent", 25, "Population"));
+        g_config.spawnDelayMs = static_cast<unsigned int>(clampint(2000, 60000, cfg->GetInt("SpawnIntervalMs", 10000, "Population")));
+        g_config.spawnMinDistance = clampfloat(5.0f, 100.0f, cfg->GetFloat("SpawnMinDistance", 28.0f, "Population"));
+        g_config.spawnMaxDistance = clampfloat(g_config.spawnMinDistance + 1.0f, 150.0f, cfg->GetFloat("SpawnMaxDistance", 42.0f, "Population"));
+        g_config.cleanupDistance = clampfloat(30.0f, 300.0f, cfg->GetFloat("CleanupDistance", 100.0f, "Population"));
+        cfg->Save();
+    }
 
     struct AmbientPed {
         int ref = -1;
@@ -59,7 +79,7 @@ namespace {
                 continue;
             }
             if (ped->GetPosition().DistSqr(playerPos) >
-                kCleanupDistance * kCleanupDistance) {
+                g_config.cleanupDistance * g_config.cleanupDistance) {
                 Command< DELETE_CHAR >(state.ref);
                 state = {};
             }
@@ -81,7 +101,7 @@ namespace {
     }
 
     bool SpawnAmbientPed(CPlayerPed* player) {
-        if (!player || player->bInVehicle || CountPeds() >= kMaxPeds) return false;
+        if (!player || player->bInVehicle || CountPeds() >= g_config.maxPeds) return false;
 
         AmbientPed* slot = nullptr;
         for (AmbientPed& state : g_peds) {
@@ -161,7 +181,7 @@ namespace {
 
     void ProcessLivingCity() {
         CPlayerPed* player = FindPlayerPed(0);
-        if (!player) return;
+        if (!player || !g_config.enabled || g_config.maxPeds == 0) return;
 
         const unsigned int now = CTimer::GetTimeMS();
         CleanupFarPeds(player);
@@ -174,7 +194,7 @@ namespace {
 
         if (static_cast<int>(now - g_nextSpawnAt) < 0) return;
         if (SpawnAmbientPed(player)) {
-            g_nextSpawnAt = now + kSpawnDelayMs;
+            g_nextSpawnAt = now + g_config.spawnDelayMs;
         } else {
             g_nextSpawnAt = now + 5000;
         }
@@ -188,7 +208,7 @@ ON_MOD_PRELOAD()
 
 ON_MOD_LOAD()
 {
-    logger->Info("Living City 0.4 loaded. Ambient civilian activities and roaming police enabled.");
+    LoadConfig();\n    logger->Info("Living City 0.5 loaded. Config file initialized/read.");
     Events::gameProcessEvent += []() {
         ProcessLivingCity();
     };
