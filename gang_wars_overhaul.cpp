@@ -7,6 +7,8 @@
 #include <aml-psdk/game_sa/engine/Radar.h>
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
+#include <aml-psdk/game_sa/other/Pools.h>
+#include <aml-psdk/game_sa/ai/tasks/Task.h>
 #include <algorithm>
 #include <cstdint>
 
@@ -54,6 +56,13 @@ namespace {
     CZoneInfo* g_groveBattleInfo = nullptr;
     int g_groveBattleInitialStrength = 0;
     int g_groveAttackFailedStrengthBonus = 15;
+    int g_groveAttackPedCount = 20;
+    int g_groveBattleEnemyGang1 = -1;
+    int g_groveBattleEnemyGang2 = -1;
+    int g_groveBattleInitialEnemyPedCount = 0;
+    int g_groveBattlePedRefs[48]{};
+    int g_groveBattlePedCount = 0;
+    uint32_t g_lastGroveSquadSpawnAttempt = 0;
     int g_groveAttackBlip = -1;
     CZone* g_groveAttackMarkedZone = nullptr;
     uint32_t g_groveAttackMarkerStartTime = 0;
@@ -97,6 +106,7 @@ namespace {
         g_groveAttackStrengthPerTick = std::clamp(g_config->GetInt("grove_attack_strength_per_tick", 5), 1, 50);
         const int groveOffensiveMinutes = std::clamp(g_config->GetInt("grove_offensive_interval_minutes", 1), 1, 240);
         g_groveAttackFailedStrengthBonus = std::clamp(g_config->GetInt("grove_attack_failed_strength_bonus", 15), 1, 100);
+        g_groveAttackPedCount = std::clamp(g_config->GetInt("grove_attack_ped_count", 20), 20, 40);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
         g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
