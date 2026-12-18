@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.3.1, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.3.2, Owen)
 
 namespace {
     Config* g_config = nullptr;
@@ -26,6 +26,9 @@ namespace {
     bool g_activationLogged = false;
     bool g_hookInstalled = false;
     int g_lastCandidateCount = 0;
+    bool g_debugGangStrength = true;
+    uint32_t g_strengthDebugIntervalMs = 30000;
+    uint32_t g_lastStrengthDebug = 0;
 
     struct InvasionCandidate {
         CZone* groveZone;
@@ -42,7 +45,7 @@ namespace {
         g_warDifficulty = std::clamp(g_config->GetFloat("war_difficulty", 1.0f), 0.1f, 5.0f);
         g_maxZoneDistance = std::clamp(g_config->GetFloat("max_zone_distance", 10.0f), 1.0f, 50.0f);
         g_minEnemyStrength = std::clamp(g_config->GetInt("min_enemy_strength", 20), 1, 100);
-        g_minGroveStrength = std::clamp(g_config->GetInt("min_grove_strength", 16), 1, 100);
+        g_minGroveStrength = std::clamp(g_config->GetInt("min_grove_strength", 16), 1, 100);\n        g_debugGangStrength = g_config->GetBool("debug_gang_strength", true);\n        const int debugSeconds = std::clamp(g_config->GetInt("gang_strength_debug_interval_seconds", 30), 5, 600);\n        g_strengthDebugIntervalMs = static_cast<uint32_t>(debugSeconds) * 1000u;
         const int intervalMinutes = std::clamp(g_config->GetInt("invasion_interval_minutes", 5), 1, 240);
         g_invasionIntervalMs = static_cast<uint32_t>(intervalMinutes) * 60u * 1000u;
     }
@@ -118,6 +121,38 @@ namespace {
         return SelectAutonomousInvasionTarget();
     }
 
+    void LogGangStrengthSnapshot() {
+        if (!g_debugGangStrength) return;
+        const uint32_t now = CTimer::GetTimeInMS();
+        if (static_cast<uint32_t>(now - g_lastStrengthDebug) < g_strengthDebugIntervalMs) return;
+        g_lastStrengthDebug = now;
+
+        const int zoneCount = std::clamp((int)CTheZones::TotalNumberOfNavigationZones, 0, 512);
+        const int infoCount = std::clamp((int)CTheZones::TotalNumberOfInfoZones, 0, 512);
+        int logged = 0;
+        logger->Info("=== Gang strength snapshot: gang-density slots 0..9; values are zone density, not visible ped counts ===");
+        for (int i = 0; i < zoneCount; ++i) {
+            CZone* zone = &CTheZones::NavigationZoneArray[i];
+            const int infoIndex = zone->m_nZoneExtraIndexInfo;
+            if (infoIndex <= 0 || infoIndex >= infoCount) continue;
+            CZoneInfo* info = &CTheZones::ZoneInfoArray[infoIndex];
+            bool hasDensity = false;
+            for (int gang = 0; gang < 10; ++gang) {
+                if (info->m_nGangDensity[gang] != 0) { hasDensity = true; break; }
+            }
+            if (!hasDensity) continue;
+            logger->Info("Zone %.8s | density[0..9]=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+                zone->m_szLabel,
+                info->m_nGangDensity[0], info->m_nGangDensity[1],
+                info->m_nGangDensity[2], info->m_nGangDensity[3],
+                info->m_nGangDensity[4], info->m_nGangDensity[5],
+                info->m_nGangDensity[6], info->m_nGangDensity[7],
+                info->m_nGangDensity[8], info->m_nGangDensity[9]);
+            ++logged;
+        }
+        logger->Info("=== Gang strength snapshot complete: %d zones logged ===", logged);
+    }
+
     void ProcessGangWarsOverhaul() {
         if (!g_enabled || !g_config) return;
         if (g_enableNativeGangWars && !CGangWars::bGangWarsActive) {
@@ -171,5 +206,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.3.1 loaded.");
+    logger->Info("Gang Wars Overhaul 0.3.2 loaded.");
 }
