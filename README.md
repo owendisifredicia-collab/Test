@@ -1,5 +1,12 @@
 # Gang Wars Overhaul — GTA SA Android AML
 
+## 0.4.0
+- Adds configurable off-screen territory pressure: rival gangs can gradually increase their density in Grove-influenced zones when CJ is outside the configured safe radius.
+- Pressure is applied to a limited number of zones per simulation tick and uses adjacent Ballas/Vagos zones as the source.
+- Refreshes gang territory radar colors after simulated pressure.
+- Runs periodic gang-density diagnostics from the game-process callback.
+- This is strategic territory-density simulation, not visible NPC battles; it does not yet create autonomous Grove offensive battle waves.
+
 ## 0.3.2
 - Adds periodic gang-density snapshots to the AML log, including zone labels and all ten gang-density slots.
 - Snapshot interval and logging can be configured in the INI.
@@ -22,13 +29,25 @@ Edit `GangWarsOverhaul.ini` in AML's config location, then restart the game.
 - `autonomous_rival_attacks`: scheduled rival attacks against Grove territories.
 - `enable_native_gang_wars`: activate native Gang Wars even before its usual story unlock.
 - `invasion_interval_minutes`: interval between attack attempts (1–240).
-- `war_difficulty`: battle difficulty multiplier (0.1–5.0).
+- `war_difficulty`: value passed to the native Gang Wars difficulty field (0.1–5.0); exact gameplay scaling is not established.
 - `max_zone_distance`: maximum native zone-distance value for adjacent frontlines.
 - `min_enemy_strength`: minimum combined Ballas + Vagos density in the attacking territory.
-- `min_grove_strength`: minimum Grove density in the target territory.\n- `debug_gang_strength`: log each zone's gang-density values periodically (1=on, 0=off).\n- `gang_strength_debug_interval_seconds`: snapshot interval in seconds (5–600).\n\nThe diagnostic snapshot is written to the AML log, not drawn as an on-screen HUD overlay. Slots are shown as raw indices 0–9 to avoid assigning incorrect gang names.
+- `min_grove_strength`: minimum Grove density in the target territory.
+- `debug_gang_strength`: log each zone's gang-density values periodically (1=on, 0=off).
+- `gang_strength_debug_interval_seconds`: snapshot interval in seconds (5–600).
+- `offscreen_simulation_enabled`: enable off-screen territory pressure simulation.
+- `offscreen_simulation_interval_minutes`: time between strategic simulation ticks (1–240).
+- `offscreen_pressure_points`: enemy density added per affected territory per tick (1–20).
+- `offscreen_max_zones_per_tick`: maximum territories pressured per tick (1–10).
+- `offscreen_player_safe_distance`: minimum distance from CJ before a territory can be simulated.
+
+The diagnostic snapshot is written to the AML log, not drawn as an on-screen HUD overlay. Slots are shown as raw indices 0–9 to avoid assigning incorrect gang names.
 
 ## Current scope
-This build addresses autonomous rival attacks. It does not yet implement autonomous Grove offensive campaigns or off-screen territory capture simulation.
+- Autonomous rival attack scheduling against Grove territories.
+- Off-screen rival pressure on Grove-influenced territories, using zone-density changes rather than visible battles.
+- Periodic density diagnostics in the AML log.
+- Autonomous Grove offensive battle campaigns are not implemented yet.
 
 ## Build and install
 GitHub Actions builds the ARM64 shared library and packages the editable INI. Install `libGangWarsOverhaul.so` in AML's mods folder and the INI in AML's config folder.
