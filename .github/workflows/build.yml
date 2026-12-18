@@ -27,9 +27,14 @@ jobs:
       - name: Build ARM64 plugins
         run: |
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk NDK_APPLICATION_MK=./Application.mk NDK_LIBS_OUT=./output
-      - name: Upload compiled libraries
+      - name: Package mod and editable config
+        run: |
+          mkdir -p package/mods package/configs
+          cp output/arm64-v8a/libLivingCity.so package/mods/
+          cp configs/net.owen.livingcity.ini package/configs/
+      - name: Upload install package
         uses: actions/upload-artifact@v4
         with:
           name: LivingCity-AML-ARM64
-          path: output/
+          path: package/
           if-no-files-found: error
