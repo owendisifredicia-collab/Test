@@ -96,6 +96,7 @@ namespace {
     int g_groveBattleEnemyPedCount = 0;
     int g_groveBattleEnemyPedTargetCount = 20;
     float g_groveAttackTriggerRadius = 100.0f;
+    float g_groveAttackSpawnLeadDistance = 50.0f;
     uint32_t g_lastGroveSquadSpawnAttempt = 0;
     uint32_t g_groveTaskRepairIntervalMs = 500;
     uint32_t g_lastGroveTaskRepairTime = 0;
@@ -149,6 +150,7 @@ namespace {
         g_groveTaskRepairIntervalMs = static_cast<uint32_t>(groveTaskRepairMs);
         g_groveBattleEnemyPedTargetCount = std::clamp(g_config->GetInt("grove_attack_enemy_ped_count", 20), 10, 40);
         g_groveAttackTriggerRadius = std::clamp(g_config->GetFloat("grove_attack_trigger_radius", 100.0f), 50.0f, 250.0f);
+        g_groveAttackSpawnLeadDistance = std::clamp(g_config->GetFloat("grove_attack_spawn_lead_distance", 50.0f), 0.0f, 150.0f);
         g_groveOffensiveIntervalMs = static_cast<uint32_t>(groveOffensiveMinutes) * 60u * 1000u;
         const int markerMinutes = std::clamp(g_config->GetInt("grove_attack_marker_duration_minutes", 5), 1, 60);
         g_groveAttackMarkerDurationMs = static_cast<uint32_t>(markerMinutes) * 60u * 1000u;
@@ -738,7 +740,8 @@ namespace {
         if (IsNativeGangWarBusy()) return;
         const CVector playerPos = FindPlayerCoors(0);
         const float distance = DistanceToZoneRectangle2D(playerPos, g_grovePendingZone);
-        if (distance > g_groveAttackTriggerRadius) return;
+        const float spawnDistance = g_groveAttackTriggerRadius + g_groveAttackSpawnLeadDistance;
+        if (distance > spawnDistance) return;
 
         g_groveBattleZone = g_grovePendingZone;
         g_groveBattleInfo = g_grovePendingInfo;
@@ -754,7 +757,7 @@ namespace {
         g_groveBattleInitialEnemyPedCount = 0;
         g_lastGroveSquadSpawnAttempt = CTimer::GetTimeInMS() - 1000u;
         g_lastGroveTaskRepairTime = CTimer::GetTimeInMS() - g_groveTaskRepairIntervalMs;
-        logger->Info("Grove battle trigger reached: %.8s distance=%.1fm (radius=%.1fm). Deploying both teams immediately.",
+        logger->Info("Grove battle pre-deployment: %.8s distance=%.1fm; CJ battle radius=%.1fm. Both teams are deployed before CJ reaches 100m.",
             g_groveBattleZone->m_szLabel, distance, g_groveAttackTriggerRadius);
         SpawnGroveAttackSquad();
     }
