@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <new>
 
-MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.5.1, Owen)
+MYMOD(net.owen.gangwarsoverhaul, GangWarsOverhaul, 0.5.5.2, Owen)
 
 struct CPopulationSpawnShim {
     DECL_FASTCALL_SIMPLE(AddPed, _ZN11CPopulation6AddPedE8ePedTypejRK7CVectorb,
@@ -42,6 +42,8 @@ struct CTaskComplexKillPedOnFoot {
 
 namespace {
     Config* g_config = nullptr;
+    using FindGroundZForCoordFn = float(*)(float, float);
+    FindGroundZForCoordFn g_findGroundZForCoord = nullptr;
 
     bool g_enabled = true;
     bool g_autonomousRivalAttacks = true;
@@ -650,8 +652,18 @@ namespace {
             const int slot = refCount;
             const float angle = (float)(slot * 137) * 0.0174532925f;
             const float radius = 4.0f + (float)(slot % 5) * 1.8f;
-            const CVector spawnPos(center.x + std::cos(angle) * radius,
-                                   center.y + std::sin(angle) * radius, center.z);
+            const float spawnX = center.x + std::cos(angle) * radius;
+            const float spawnY = center.y + std::sin(angle) * radius;
+            float spawnZ = center.z;
+            if (g_findGroundZForCoord) {
+                const float groundZ = g_findGroundZForCoord(spawnX, spawnY);
+                if (std::isfinite(groundZ) && groundZ > -900.0f && groundZ < 2000.0f)
+                    spawnZ = groundZ;
+                else
+                    logger->Info("Ground lookup returned invalid Z for battle ped: x=%.1f y=%.1f z=%.1f; using fallback %.1f.",
+                        spawnX, spawnY, groundZ, center.z);
+            }
+            const CVector spawnPos(spawnX, spawnY, spawnZ);
             const int model = models[slot % 3];
             CPed* ped = CPopulationSpawnShim::AddPed(pedType, (u32)model, spawnPos, false);
             if (!ped) {
@@ -744,7 +756,9 @@ namespace {
                 ResetGroveAttackState();
                 return;
             }
-            if (g_groveBattlePedCount >= g_groveAttackPedCount && groveAlive == 0) {
+            if (g_groveBattlePedCount >= g_groveAttackPedCount &&
+                g_groveBattleEnemyPedCount >= g_groveBattleEnemyPedTargetCount &&
+                g_groveBattleBackupSpawned >= g_groveAttackBackupCount && groveAlive == 0) {
                 logger->Info("Grove scripted battle lost: all Grove attackers were eliminated in %.8s.", g_groveBattleZone->m_szLabel);
                 ResetGroveAttackState();
                 return;
@@ -886,6 +900,10 @@ ON_MOD_LOAD() {
 
     void* gameHandle = aml->GetLibHandle("libGTASA.so");
     if (gameHandle) {
+        g_findGroundZForCoord = reinterpret_cast<FindGroundZForCoordFn>(
+            aml->GetSym(gameHandle, "_ZN6CWorld17FindGroundZForCoordEff")
+        );
+        logger->Info("Battle spawn ground-height resolver: %s.", g_findGroundZForCoord ? "available" : "unavailable; using player-height fallback");
         g_hookInstalled = aml->Hook(
             (void*)aml->GetSym(gameHandle, "_ZN9CGangWars16PickZoneToAttackEv"),
             (void*)(&HookOf_PickZoneToAttack),
@@ -900,5 +918,5 @@ ON_MOD_LOAD() {
     }
 
     Events::gameProcessEvent += []() { ProcessGangWarsOverhaul(); };
-    logger->Info("Gang Wars Overhaul 0.5.5 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
+    logger->Info("Gang Wars Overhaul 0.5.5.2 loaded. Config basename=GangWarsOverhaul (AML adds .ini). enabled=%d, rival_attacks=%d, offscreen=%d, grove_offensive=%d, invasion_interval_ms=%u, offscreen_interval_ms=%u, grove_offensive_interval_ms=%u, pressure=%d, max_zones=%d, safe_distance=%.1f", g_enabled ? 1 : 0, g_autonomousRivalAttacks ? 1 : 0, g_offscreenSimulationEnabled ? 1 : 0, g_groveOffensiveSimulationEnabled ? 1 : 0, g_invasionIntervalMs, g_offscreenSimulationIntervalMs, g_groveOffensiveIntervalMs, g_offscreenPressurePoints, g_offscreenMaxZonesPerTick, g_offscreenPlayerSafeDistance);
 }
