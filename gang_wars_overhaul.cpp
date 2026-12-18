@@ -5,6 +5,7 @@
 #include <aml-psdk/game_sa/other/GangWars.h>
 #include <aml-psdk/game_sa/engine/Zones.h>
 #include <aml-psdk/game_sa/base/Timer.h>
+#include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <algorithm>
 #include <cstdint>
 
@@ -24,6 +25,7 @@ namespace {
     uint32_t g_lastInvasionCheck = 0;
     bool g_activationLogged = false;
     bool g_hookInstalled = false;
+    int g_lastCandidateCount = 0;
 
     struct InvasionCandidate {
         CZone* groveZone;
@@ -52,6 +54,10 @@ namespace {
 
         InvasionCandidate candidates[512]{};
         int candidateCount = 0;
+        int enemyZoneCount = 0;
+        int groveZoneCount = 0;
+        int adjacentPairCount = 0;
+        const CVector playerPos = FindPlayerCoors(0);
 
         for (int enemyIndex = 1; enemyIndex < zoneCount; ++enemyIndex) {
             CZone* enemyZone = &CTheZones::NavigationZoneArray[enemyIndex];
@@ -62,6 +68,7 @@ namespace {
             const int vagos = enemyInfo->m_nGangDensity[2];
             const int enemyStrength = ballas + vagos;
             if (enemyStrength < g_minEnemyStrength) continue;
+            ++enemyZoneCount;
 
             for (int groveIndex = 1; groveIndex < zoneCount; ++groveIndex) {
                 if (groveIndex == enemyIndex) continue;
@@ -71,10 +78,17 @@ namespace {
                 CZoneInfo* groveInfo = &CTheZones::ZoneInfoArray[groveInfoIndex];
                 const int groveStrength = groveInfo->m_nGangDensity[1];
                 if (groveStrength < g_minGroveStrength) continue;
+                ++groveZoneCount;
 
                 if (groveZone->m_fX1 <= 2500 && groveZone->m_fX2 >= 2500 &&
                     groveZone->m_fY1 <= -1666 && groveZone->m_fY2 >= -1666) continue;
                 if (CTheZones::Calc2DDistanceBetween2Zones(enemyZone, groveZone) >= g_maxZoneDistance) continue;
+                ++adjacentPairCount;
+                const float targetX = ((float)groveZone->m_fX1 + (float)groveZone->m_fX2) * 0.5f;
+                const float targetY = ((float)groveZone->m_fY1 + (float)groveZone->m_fY2) * 0.5f;
+                const float dx = targetX - playerPos.x;
+                const float dy = targetY - playerPos.y;
+                if ((dx * dx + dy * dy) <= 3600.0f) continue;
                 if (candidateCount >= 512) break;
 
                 candidates[candidateCount++] = {
@@ -83,7 +97,11 @@ namespace {
             }
         }
 
-        if (candidateCount == 0) return false;
+        g_lastCandidateCount = candidateCount;
+        if (candidateCount == 0) {
+            logger->Info("Target scan: enemy zones=%d, Grove zones=%d, adjacent pairs=%d; none passed the player-distance/zone filters.", enemyZoneCount, groveZoneCount, adjacentPairCount);
+            return false;
+        }
         const int selected = (int)((CTimer::GetTimeInMS() / 1000u) % (uint32_t)candidateCount);
         const InvasionCandidate& target = candidates[selected];
         CGangWars::pZoneToFightOver = target.groveZone;
@@ -120,11 +138,11 @@ namespace {
         g_lastInvasionCheck = now;
         if (CGangWars::State2 != 0) return;
 
-        logger->Info("Autonomous rival invasion: searching valid adjacent territories.");
+        logger->Info("Autonomous rival invasion: searching valid adjacent territories. Hook=%d", g_hookInstalled ? 1 : 0);
         CGangWars::StartDefensiveGangWar();
         if (CGangWars::State2 != 0) {
             CGangWars::Difficulty = g_warDifficulty;
-            logger->Info("Autonomous rival invasion started.");
+            logger->Info("Autonomous rival invasion started. Candidates=%d", g_lastCandidateCount);
         } else {
             logger->Info("No eligible adjacent rival/Grove territory pair was found.");
         }
