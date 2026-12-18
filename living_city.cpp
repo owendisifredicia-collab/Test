@@ -50,7 +50,7 @@ namespace {
     }
 
     void CleanupFarPeds(CPlayerPed* player) {
-        const CVector playerPos = player->GetPosition();
+        CVector playerPos = player->GetPosition();
         for (AmbientPed& state : g_peds) {
             if (!state.active) continue;
             CPed* ped = CPools::GetPed(state.ref);
