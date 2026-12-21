@@ -51,14 +51,18 @@ struct Config {
     bool damageTrigger = true;
     bool vehicleImpact = true;
     bool deathTrigger = true;
+    bool fallTrigger = true;
+    bool fireTrigger = true;
+    bool pedCollisionTrigger = true;
     bool worldCollision = true;
     int maxActivePeds = 4;
     int updateIntervalMs = 20;
     int solverIterations = 12;
-    int durationMs = 3000;
     int recoveryBlendMs = 1300;
+    int fireReactionIntervalMs = 720;
     float activationRadius = 42.0f;
     float minDamage = 7.0f;
+    float collisionDamageThreshold = 1.2f;
     float gravity = 9.81f;
     float damping = 0.965f;
     float jointStiffness = 0.82f;
@@ -131,10 +135,13 @@ struct RagdollContext {
     bool active = false;
     bool pendingKick = false;
     bool recovering = false;
-    uint32_t expiresAt = 0;
+    bool waitForGetup = false;
     uint32_t recoveryStartedAt = 0;
-    uint32_t pendingSince = 0;
+    uint32_t triggerStartedAt = 0;
     uint32_t lastFrame = UINT32_MAX;
+    uint32_t lastCollisionTime = 0;
+    uint32_t lastFireKickAt = 0;
+    ragdoll::Vec3 rootLocalOffset{};
     ragdoll::Vec3 pendingDirection{0.0f, 0.0f, 1.0f};
     ragdoll::Vec3 pendingPoint{};
     float pendingStrength = 0.0f;
@@ -203,14 +210,18 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "DamageTrigger")) g_cfg.damageTrigger = ReadBool(value, g_cfg.damageTrigger);
     else if (!std::strcmp(key, "VehicleImpact")) g_cfg.vehicleImpact = ReadBool(value, g_cfg.vehicleImpact);
     else if (!std::strcmp(key, "DeathTrigger")) g_cfg.deathTrigger = ReadBool(value, g_cfg.deathTrigger);
+    else if (!std::strcmp(key, "FallTrigger")) g_cfg.fallTrigger = ReadBool(value, g_cfg.fallTrigger);
+    else if (!std::strcmp(key, "FireTrigger")) g_cfg.fireTrigger = ReadBool(value, g_cfg.fireTrigger);
+    else if (!std::strcmp(key, "PedCollisionTrigger")) g_cfg.pedCollisionTrigger = ReadBool(value, g_cfg.pedCollisionTrigger);
     else if (!std::strcmp(key, "WorldCollision")) g_cfg.worldCollision = ReadBool(value, g_cfg.worldCollision);
     else if (!std::strcmp(key, "MaxActivePeds")) g_cfg.maxActivePeds = ReadInt(value, g_cfg.maxActivePeds, 1, kMaxActivePeds);
     else if (!std::strcmp(key, "UpdateIntervalMs")) g_cfg.updateIntervalMs = ReadInt(value, g_cfg.updateIntervalMs, 16, 66);
     else if (!std::strcmp(key, "SolverIterations")) g_cfg.solverIterations = ReadInt(value, g_cfg.solverIterations, 2, 16);
-    else if (!std::strcmp(key, "DurationMs")) g_cfg.durationMs = ReadInt(value, g_cfg.durationMs, 500, 10000);
     else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 4000);
+    else if (!std::strcmp(key, "FireReactionIntervalMs")) g_cfg.fireReactionIntervalMs = ReadInt(value, g_cfg.fireReactionIntervalMs, 300, 2000);
     else if (!std::strcmp(key, "ActivationRadius")) g_cfg.activationRadius = ReadFloat(value, g_cfg.activationRadius, 8.0f, 100.0f);
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
+    else if (!std::strcmp(key, "CollisionDamageThreshold")) g_cfg.collisionDamageThreshold = ReadFloat(value, g_cfg.collisionDamageThreshold, 0.1f, 20.0f);
     else if (!std::strcmp(key, "Gravity")) g_cfg.gravity = ReadFloat(value, g_cfg.gravity, 0.0f, 30.0f);
     else if (!std::strcmp(key, "Damping")) g_cfg.damping = ReadFloat(value, g_cfg.damping, 0.80f, 1.0f);
     else if (!std::strcmp(key, "JointStiffness")) g_cfg.jointStiffness = ReadFloat(value, g_cfg.jointStiffness, 0.1f, 1.0f);
@@ -234,6 +245,9 @@ static const char* kDefaultIni =
 "DamageTrigger = 1\n"
 "VehicleImpact = 1\n"
 "DeathTrigger = 1\n"
+"FallTrigger = 1\n"
+"FireTrigger = 1\n"
+"PedCollisionTrigger = 1\n"
 "WorldCollision = 1\n"
 "\n"
 "[Performance]\n"
@@ -243,9 +257,10 @@ static const char* kDefaultIni =
 "SolverIterations = 12\n"
 "\n"
 "[Physics]\n"
-"DurationMs = 4500\n"
 "RecoveryBlendMs = 1300\n"
+"FireReactionIntervalMs = 720\n"
 "MinDamage = 7.0\n"
+"CollisionDamageThreshold = 1.2\n"
 "Gravity = 9.81\n"
 "Damping = 0.965\n"
 "JointStiffness = 0.65\n"
@@ -422,6 +437,19 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     }
     if (floorZ == 1.0e9f) return false;
 
+    const float entityHeading = ped->m_placement.m_fHeading;
+    const CVector entityPosition = ped->GetPosition();
+    const float headingCos = std::cos(entityHeading);
+    const float headingSin = std::sin(entityHeading);
+    const float offsetX = positions[0].x - entityPosition.x;
+    const float offsetY = positions[0].y - entityPosition.y;
+    context.rootLocalOffset = {
+        offsetX * headingCos + offsetY * headingSin,
+        -offsetX * headingSin + offsetY * headingCos,
+        positions[0].z - entityPosition.z
+    };
+    context.lastCollisionTime = ped->m_nLastCollisionTime;
+
     // Build a true rigid-body ragdoll: each bone segment is a capsule (or
     // pelvis sphere), connected by a 3D swing/twist joint with motor control.
     JPH::Ref<JPH::Skeleton> skeleton = new JPH::Skeleton();
@@ -585,6 +613,15 @@ static void RotateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtre
     }
 }
 
+static void TranslateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtreeEnd,
+                                      ragdoll::Vec3 delta) {
+    if (rootIndex < 0 || subtreeEnd < rootIndex) return;
+    for (int i = rootIndex; i <= subtreeEnd; ++i) {
+        const ragdoll::Vec3 position = ragdoll::Add(ToVec(matrices[i].pos), delta);
+        matrices[i].pos = ToRw(position);
+    }
+}
+
 static bool IsWithinRadius(CPed* ped) {
     CPlayerPed* player = FindPlayerPed(-1);
     if (!player || player == ped) return true;
@@ -617,14 +654,11 @@ static void ReleaseContext(RagdollContext& context) {
 
 static RagdollContext* AllocateContext(CPed* ped) {
     if (RagdollContext* existing = FindContext(ped)) return existing;
-    const uint32_t now = CTimer::GetTimeMS();
     int activeCount = 0;
     RagdollContext* freeSlot = nullptr;
     for (int i = 0; i < kMaxActivePeds; ++i) {
         RagdollContext& context = g_contexts[i];
         if (context.ped && !context.active && !context.pending)
-            ReleaseContext(context);
-        if (context.ped && static_cast<int32_t>(now - context.expiresAt) >= 0)
             ReleaseContext(context);
         if (context.active || context.pending) ++activeCount;
         if (!context.ped && !freeSlot) freeSlot = &context;
@@ -634,6 +668,47 @@ static RagdollContext* AllocateContext(CPed* ped) {
     freeSlot->ped = ped;
     return freeSlot;
 }
+static ragdoll::Vec3 PedHitPoint(CPed* ped, ePedPieceTypes hitZone) {
+    const CVector& base = ped->GetPosition();
+    const CVector right = ped->GetRightDirection();
+    const CVector forward = ped->GetTopDirection();
+    float height = 0.82f;
+    float side = 0.0f;
+    float front = 0.08f;
+    switch (hitZone) {
+        case PED_COL_SPHERE_HEAD:
+        case PED_SPHERE_HEAD: height = 1.52f; front = 0.02f; break;
+        case PED_SPHERE_CHEST: height = 1.18f; front = 0.08f; break;
+        case PED_COL_SPHERE_MID: height = 0.98f; front = 0.05f; break;
+        case PED_SPHERE_MIDSECTION: height = 0.72f; front = 0.04f; break;
+        case PED_SPHERE_UPPERARM_L: height = 1.12f; side = -0.34f; break;
+        case PED_SPHERE_UPPERARM_R: height = 1.12f; side = 0.34f; break;
+        case PED_SPHERE_LEG_L: height = 0.34f; side = -0.15f; break;
+        case PED_SPHERE_LEG_R: height = 0.34f; side = 0.15f; break;
+        case PED_COL_SPHERE_LEG: height = 0.30f; break;
+        default: break;
+    }
+    return {
+        base.x + right.x * side + forward.x * front,
+        base.y + right.y * side + forward.y * front,
+        base.z + height
+    };
+}
+
+static void SetPendingImpact(RagdollContext& context, ragdoll::Vec3 point,
+                             ragdoll::Vec3 direction, float strength, float lift,
+                             uint32_t now, bool waitForGetup) {
+    context.pending = !context.active;
+    context.pendingKick = true;
+    context.pendingPoint = point;
+    context.pendingDirection = ragdoll::Normalize(direction, {0.0f, 0.0f, 1.0f});
+    context.pendingStrength = strength;
+    context.pendingLift = lift;
+    context.triggerStartedAt = now;
+    context.recovering = false;
+    context.waitForGetup = context.waitForGetup || waitForGetup;
+}
+
 static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
                         const CPedDamageResponse& response) {
     if (!g_cfg.enabled || !ped || !calculator || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
@@ -645,31 +720,30 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
     if (!killed && !vehicleHit && !jumpedVehicle && !g_cfg.damageTrigger) return;
     if (!killed && !jumpedVehicle && (!std::isfinite(calculator->m_fRawDamage) || calculator->m_fRawDamage < g_cfg.minDamage)) return;
 
-    const ragdoll::Vec3 target = ToVec(ped->GetPosition());
+    const uint32_t now = CTimer::GetTimeMS();
+    const ragdoll::Vec3 hitPoint = PedHitPoint(ped, calculator->m_eHitZone);
     ragdoll::Vec3 direction{0.0f, 0.0f, 1.0f};
     if (calculator->m_pInflictor && calculator->m_pInflictor != ped) {
         const ragdoll::Vec3 source = ToVec(calculator->m_pInflictor->GetPosition());
-        direction = ragdoll::Sub(target, source);
+        direction = ragdoll::Sub(hitPoint, source);
         direction.z = direction.z * 0.35f + 0.15f;
     } else {
-        const uint32_t seed = CTimer::GetTimeMS() ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ped));
+        const uint32_t seed = now ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ped));
         const float side = (static_cast<float>(seed % 2001u) / 1000.0f) - 1.0f;
         direction = {side, 0.35f, 0.25f};
     }
 
     RagdollContext* context = AllocateContext(ped);
     if (!context) return;
-    context->pending = !context->active;
-    context->pendingSince = CTimer::GetTimeMS();
-    context->expiresAt = context->pendingSince + static_cast<uint32_t>(g_cfg.durationMs);
-    context->pendingKick = true;
-    context->recovering = false;
-    const ragdoll::Vec3 impactDirection = ragdoll::Normalize(direction);
-    context->pendingDirection = impactDirection;
-    context->pendingPoint = ragdoll::Add(target, {0.0f, 0.0f, 0.62f});
     const float damageScale = killed ? 1.15f : (calculator->m_fRawDamage > 0.0f ? calculator->m_fRawDamage / 18.0f : 0.65f);
-    context->pendingStrength = g_cfg.impactStrength * (damageScale < 0.65f ? 0.65f : (damageScale > 1.35f ? 1.35f : damageScale));
-    context->pendingLift = g_cfg.upwardImpulse;
+    const float strength = g_cfg.impactStrength *
+        (damageScale < 0.65f ? 0.65f : (damageScale > 1.35f ? 1.35f : damageScale));
+    const bool waitForGetup = !ped->bIsStanding ||
+        ped->m_ePedState == PEDSTATE_FALL || ped->m_ePedState == PEDSTATE_STAGGER ||
+        ped->m_ePedState == PEDSTATE_ON_FIRE;
+    SetPendingImpact(*context, hitPoint, direction, strength, g_cfg.upwardImpulse,
+                     now, waitForGetup);
+    context->lastCollisionTime = ped->m_nLastCollisionTime;
 
     // Let GTA's native CPhysical controller move the pelvis/root and resolve world collision.
     // The skeletal solver follows that root, so we do not replace the game's main collision system.
@@ -689,6 +763,94 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
         }
         ped->ApplyMoveForce(rootForce);
     }
+}
+
+static void QueuePhysicalCollision(CPed* ped, RagdollContext*& context, uint32_t now) {
+    if (!g_cfg.pedCollisionTrigger || !ped || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
+    const uint32_t stamp = ped->m_nLastCollisionTime;
+    if (stamp == 0 || (context && stamp == context->lastCollisionTime)) return;
+    if (static_cast<uint32_t>(now - stamp) > 120u) return;
+
+    CEntity* source = ped->m_pDamageEntity;
+    if (!source || (!source->IsPed() && !source->IsVehicle())) return;
+    const float intensity = ped->m_fDamageIntensity;
+    if (!std::isfinite(intensity) || intensity < g_cfg.collisionDamageThreshold) return;
+
+    const ragdoll::Vec3 pedPosition = ToVec(ped->GetPosition());
+    ragdoll::Vec3 point = ToVec(ped->m_vecLastCollisionPosn);
+    if (!ragdoll::Finite(point) ||
+        ragdoll::Dot(ragdoll::Sub(point, pedPosition), ragdoll::Sub(point, pedPosition)) > 9.0f) {
+        point = ragdoll::Add(pedPosition, {0.0f, 0.0f, 0.85f});
+    }
+    ragdoll::Vec3 direction = ragdoll::Sub(point, ToVec(source->GetPosition()));
+    if (ragdoll::Length(direction) < 0.05f)
+        direction = ToVec(ped->m_vecLastCollisionImpactVelocity);
+    if (ragdoll::Length(direction) < 0.05f) direction = {0.0f, 0.0f, 1.0f};
+
+    if (!context) context = AllocateContext(ped);
+    if (!context) return;
+    context->lastCollisionTime = stamp;
+    const float scale = ragdoll::Clamp(std::sqrt(intensity) * 0.45f, 0.55f, 1.4f);
+    SetPendingImpact(*context, point, direction, g_cfg.impactStrength * scale,
+                     0.25f, now, !ped->bIsStanding || ped->m_ePedState == PEDSTATE_FALL);
+    ragdoll_diag::Write("ped physical collision trigger: model=%d source=%s intensity=%.2f",
+                        ped->m_nModelIndex, source->IsPed() ? "ped" : "vehicle", intensity);
+}
+
+static bool IsBurningPed(CPed* ped) {
+    return ped && (ped->m_pFire != nullptr || ped->m_ePedState == PEDSTATE_ON_FIRE);
+}
+
+static bool IsDownedPed(CPed* ped) {
+    if (!ped) return false;
+    return ped->m_ePedState == PEDSTATE_FALL ||
+           ped->m_ePedState == PEDSTATE_STAGGER ||
+           ped->m_ePedState == PEDSTATE_ON_FIRE ||
+           ped->m_ePedState == PEDSTATE_DIE ||
+           ped->m_ePedState == PEDSTATE_DEAD;
+}
+
+static void QueueStateRagdoll(CPed* ped, RagdollContext*& context, uint32_t now) {
+    if (context || !ped || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
+    const bool fall = g_cfg.fallTrigger &&
+        (ped->m_ePedState == PEDSTATE_FALL ||
+         (ped->m_ePedState == PEDSTATE_STAGGER && !ped->bIsStanding));
+    const bool fire = g_cfg.fireTrigger && IsBurningPed(ped);
+    const bool death = g_cfg.deathTrigger &&
+        (ped->m_ePedState == PEDSTATE_DIE || ped->m_ePedState == PEDSTATE_DEAD);
+    if (!fall && !fire && !death) return;
+
+    context = AllocateContext(ped);
+    if (!context) return;
+    ragdoll::Vec3 direction = ToVec(ped->m_vecMoveSpeed);
+    if (ragdoll::Length(direction) < 0.05f) {
+        const uint32_t seed = now ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ped));
+        const float side = static_cast<float>(seed % 2001u) / 1000.0f - 1.0f;
+        direction = {side, 0.25f, 0.35f};
+    }
+    const ragdoll::Vec3 point = ragdoll::Add(ToVec(ped->GetPosition()), {0.0f, 0.0f, 0.86f});
+    const float scale = fire ? 0.32f : (death ? 0.65f : 0.42f);
+    SetPendingImpact(*context, point, direction, g_cfg.impactStrength * scale,
+                     fire ? 0.35f : 0.15f, now, true);
+    context->lastCollisionTime = ped->m_nLastCollisionTime;
+    context->lastFireKickAt = now;
+    ragdoll_diag::Write("ped state ragdoll trigger: model=%d state=%u fire=%d",
+                        ped->m_nModelIndex, static_cast<unsigned>(ped->m_ePedState), fire ? 1 : 0);
+}
+
+static void QueueFireReaction(CPed* ped, RagdollContext& context, uint32_t now) {
+    if (!g_cfg.fireTrigger || !IsBurningPed(ped) || context.recovering ||
+        context.pendingKick ||
+        now - context.lastFireKickAt < static_cast<uint32_t>(g_cfg.fireReactionIntervalMs)) return;
+    context.lastFireKickAt = now;
+    const uint32_t seed = now ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ped));
+    const float x = static_cast<float>(static_cast<int>(seed % 2001u) - 1000) / 1000.0f;
+    const float y = static_cast<float>(static_cast<int>((seed >> 8) % 2001u) - 1000) / 1000.0f;
+    const ragdoll::Vec3 direction = ragdoll::Normalize({x, y, 0.25f});
+    const ragdoll::Vec3 point = ragdoll::Add(ToVec(ped->GetPosition()), {0.0f, 0.0f, 0.85f});
+    SetPendingImpact(context, point, direction, g_cfg.impactStrength * 0.22f,
+                     0.25f, now, true);
+    context.pending = false;
 }
 
 static void ClearContext(CPed* ped) {
@@ -719,8 +881,22 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
         }
     }
 
-    // Root-to-leaf rotations preserve the game's HAnim hierarchy while the
-    // Jolt rigid bodies determine each segment's physical orientation.
+    // Move the whole visible skeleton with the simulated pelvis first.
+    // Previously only bone directions were changed: joint locations stayed
+    // at the vanilla animation's old positions, which made the body look
+    // detached and non-human while the physics links moved elsewhere.
+    const int pelvisIndex = context.boneIndex[0];
+    if (pelvisIndex >= 0 && pelvisIndex < context.hAnimCount && blend > 0.0001f) {
+        ragdoll::Vec3 rootDelta = ragdoll::Sub(simulated[0], ToVec(matrices[pelvisIndex].pos));
+        rootDelta = ragdoll::Mul(rootDelta, blend);
+        for (int node = 0; node < context.hAnimCount; ++node) {
+            matrices[node].pos = ToRw(ragdoll::Add(ToVec(matrices[node].pos), rootDelta));
+        }
+    }
+
+    // Root-to-leaf retargeting now aligns both orientation AND joint position.
+    // Each child subtree is swung toward the simulated link, then translated
+    // so the child joint lands on its actual Jolt position.
     for (int i = 1; i < kBoneCount; ++i) {
         const int parentBone = kBones[i].parent;
         if (parentBone < 0) continue;
@@ -731,8 +907,11 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
         const ragdoll::Vec3 pivot = ToVec(matrices[parentIndex].pos);
         const ragdoll::Vec3 from = ragdoll::Sub(ToVec(matrices[childIndex].pos), pivot);
         const ragdoll::Vec3 to = ragdoll::Sub(simulated[i], simulated[parentBone]);
-        RotateHierarchySubtree(matrices, childIndex, context.hAnimSubtreeEnd[childIndex],
-                               pivot, from, to, blend);
+        const int subtreeEnd = context.hAnimSubtreeEnd[childIndex];
+        RotateHierarchySubtree(matrices, childIndex, subtreeEnd, pivot, from, to, blend);
+        const ragdoll::Vec3 childDelta = ragdoll::Mul(
+            ragdoll::Sub(simulated[i], ToVec(matrices[childIndex].pos)), blend);
+        TranslateHierarchySubtree(matrices, childIndex, subtreeEnd, childDelta);
     }
 }
 
@@ -808,13 +987,19 @@ static void SyncAllJoltRoots(float frameDt) {
             context.clump != context.ped->m_pRwClump ||
             context.modelIndex != context.ped->m_nModelIndex ||
             !context.hierarchy) continue;
-        RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(context.hierarchy);
-        if (!matrices || context.boneIndex[0] < 0) continue;
-        const RwMatrix& rootMatrix = matrices[context.boneIndex[0]];
-        const ragdoll::Vec3 rootPosition = ToVec(rootMatrix.pos);
+        const CVector& entityPosition = context.ped->GetPosition();
+        const float heading = context.ped->m_placement.m_fHeading;
+        const float c = std::cos(heading);
+        const float s = std::sin(heading);
+        const ragdoll::Vec3 local = context.rootLocalOffset;
+        const ragdoll::Vec3 rootPosition = {
+            entityPosition.x + local.x * c - local.y * s,
+            entityPosition.y + local.x * s + local.y * c,
+            entityPosition.z + local.z
+        };
+        const JPH::Quat rootRotation = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), heading);
         bodies.MoveKinematic(context.joltRagdoll->GetBodyID(0),
-                             ToJoltPosition(rootPosition),
-                             GetRootRotation(rootMatrix), frameDt);
+                             ToJoltPosition(rootPosition), rootRotation, frameDt);
     }
 }
 
@@ -906,22 +1091,18 @@ static void UpdateJoltWorldForFrame(float frameDt) {
         g_joltAccumulator = std::fmod(g_joltAccumulator, fixedStep);
 }
 static void UpdateRagdoll(CPed* ped) {
-    RagdollContext* context = FindContext(ped);
-    if (!context || !g_cfg.enabled) return;
+    if (!ped || !g_cfg.enabled) return;
     const uint32_t now = CTimer::GetTimeMS();
-    if (!context->recovering && static_cast<int32_t>(now - context->expiresAt) >= 0) {
-        context->recovering = true;
-        context->recoveryStartedAt = now;
-    }
-    if (context->recovering &&
-        (g_cfg.recoveryBlendMs == 0 || now - context->recoveryStartedAt >= static_cast<uint32_t>(g_cfg.recoveryBlendMs))) {
-        ClearContext(ped);
-        return;
-    }
     if (!IsAllowedPed(ped)) {
         ClearContext(ped);
         return;
     }
+
+    RagdollContext* context = FindContext(ped);
+    QueuePhysicalCollision(ped, context, now);
+    QueueStateRagdoll(ped, context, now);
+    if (!context) return;
+
     if (context->lastFrame == CTimer::m_FrameCounter) return;
     context->lastFrame = CTimer::m_FrameCounter;
 
@@ -933,6 +1114,33 @@ static void UpdateRagdoll(CPed* ped) {
         context->active = true;
         context->pendingKick = true;
     }
+
+    // Stay fully physical for the entire prone/fall/death/fire state. Do not
+    // start recovery from a timer: GTA's GETUP state is the hand-off point.
+    if (IsDownedPed(ped)) context->waitForGetup = true;
+    if (!context->recovering && ped->IsAlive()) {
+        const bool getupStarted = ped->m_ePedState == PEDSTATE_GETUP;
+        const bool standingAgain = !context->waitForGetup && ped->bIsStanding &&
+            !IsDownedPed(ped) && now - context->triggerStartedAt >= 650u;
+        const bool fireEndedAndStanding = context->waitForGetup &&
+            !IsBurningPed(ped) && ped->bIsStanding && !IsDownedPed(ped) &&
+            now - context->triggerStartedAt >= 900u;
+        if (getupStarted || standingAgain || fireEndedAndStanding) {
+            context->recovering = true;
+            context->recoveryStartedAt = now;
+            ragdoll_diag::Write("ragdoll recovery handoff: model=%d state=%u",
+                                ped->m_nModelIndex, static_cast<unsigned>(ped->m_ePedState));
+        }
+    }
+
+    if (context->recovering &&
+        (g_cfg.recoveryBlendMs == 0 ||
+         now - context->recoveryStartedAt >= static_cast<uint32_t>(g_cfg.recoveryBlendMs))) {
+        ClearContext(ped);
+        return;
+    }
+
+    QueueFireReaction(ped, *context, now);
 
     RpHAnimHierarchy* hierarchy = context->hierarchy;
     if (!hierarchy || hierarchy->numNodes != context->hAnimCount) return;
