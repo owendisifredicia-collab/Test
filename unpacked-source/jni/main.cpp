@@ -909,6 +909,38 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
         }
     }
 
+    // Align the pelvis frame from two anatomical axes before solving
+    // individual links: spine direction (up) and the left-to-right hip line.
+    // This lets the pelvis roll with the torso instead of keeping the vanilla
+    // standing orientation while the rest of the body falls.
+    if (pelvisIndex >= 0 && pelvisIndex < context.hAnimCount) {
+        const int spineIndex = context.boneIndex[1];
+        const int leftHipIndex = context.boneIndex[17];
+        const int rightHipIndex = context.boneIndex[21];
+        const int pelvisEnd = context.hAnimSubtreeEnd[pelvisIndex];
+        if (spineIndex >= 0 && leftHipIndex >= 0 && rightHipIndex >= 0 &&
+            spineIndex < context.hAnimCount && leftHipIndex < context.hAnimCount &&
+            rightHipIndex < context.hAnimCount) {
+            const ragdoll::Vec3 pivot = ToVec(matrices[pelvisIndex].pos);
+            const ragdoll::Vec3 currentUp = ragdoll::Sub(
+                ToVec(matrices[spineIndex].pos), pivot);
+            const ragdoll::Vec3 targetUp = ragdoll::Sub(simulated[1], simulated[0]);
+            RotateHierarchySubtree(matrices, pelvisIndex, pelvisEnd,
+                                   pivot, currentUp, targetUp, blend);
+
+            const ragdoll::Vec3 currentSide = ragdoll::Sub(
+                ToVec(matrices[rightHipIndex].pos), ToVec(matrices[leftHipIndex].pos));
+            const ragdoll::Vec3 up = ragdoll::Normalize(targetUp, {0.0f, 0.0f, 1.0f});
+            const ragdoll::Vec3 targetSide = ragdoll::Sub(simulated[21], simulated[17]);
+            const ragdoll::Vec3 currentSidePlane = ragdoll::Sub(
+                currentSide, ragdoll::Mul(up, ragdoll::Dot(currentSide, up)));
+            const ragdoll::Vec3 targetSidePlane = ragdoll::Sub(
+                targetSide, ragdoll::Mul(up, ragdoll::Dot(targetSide, up)));
+            RotateHierarchySubtree(matrices, pelvisIndex, pelvisEnd,
+                                   pivot, currentSidePlane, targetSidePlane, blend);
+        }
+    }
+
     // Root-to-leaf retargeting now aligns both orientation AND joint position.
     // Each child subtree is swung toward the simulated link, then translated
     // so the child joint lands on its actual Jolt position.
