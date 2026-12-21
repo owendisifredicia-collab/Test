@@ -2,7 +2,7 @@ name: Build Ragdoll Source ZIP
 on:
   push:
     branches: [gta4-ragdoll-dev]
-    paths: [GTA4Ragdoll_source_revision.zip, .github/workflows/build-ragdoll-zip.yml]
+    paths: [GTA4Ragdoll_source_revision.zip, GTA4Ragdoll_source.parts/**, .github/workflows/build-ragdoll-zip.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +17,8 @@ jobs:
       - name: Extract source
         run: |
           mkdir -p /tmp/ragdoll
-          unzip -q GTA4Ragdoll_source_revision.zip -d /tmp/ragdoll
+          cat GTA4Ragdoll_source.parts/00 GTA4Ragdoll_source.parts/01 GTA4Ragdoll_source.parts/02 GTA4Ragdoll_source.parts/03a GTA4Ragdoll_source.parts/03b GTA4Ragdoll_source.parts/04 | base64 -d > /tmp/ragdoll-source.tar.xz
+          tar -xJf /tmp/ragdoll-source.tar.xz -C /tmp/ragdoll
       - name: Get dependencies
         working-directory: /tmp/ragdoll/GTA4Ragdoll
         run: |
