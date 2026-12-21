@@ -105,12 +105,14 @@ constexpr float kCollisionRadii[kBoneCount] = {
     0.09f, 0.075f, 0.055f, 0.045f
 };
 constexpr float DegToRad(float degrees) { return degrees * 0.01745329251994329577f; }
+// Swing half-cone limits: torso/head are kept compact, while shoulders/hips
+// retain broad motion and elbows/knees are prevented from folding in every direction.
 constexpr float kMaxBendDegrees[kBoneCount] = {
-    180.0f, 38.0f, 32.0f, 32.0f, 55.0f, 65.0f, 45.0f,
-    105.0f, 135.0f, 150.0f, 95.0f, 55.0f,
-    105.0f, 135.0f, 150.0f, 95.0f, 55.0f,
-    110.0f, 150.0f, 70.0f, 35.0f,
-    110.0f, 150.0f, 70.0f, 35.0f
+    180.0f, 30.0f, 28.0f, 38.0f, 28.0f, 22.0f, 18.0f,
+    35.0f, 85.0f, 120.0f, 65.0f, 40.0f,
+    35.0f, 85.0f, 120.0f, 65.0f, 40.0f,
+    80.0f, 120.0f, 55.0f, 35.0f,
+    80.0f, 120.0f, 55.0f, 35.0f
 };
 
 struct RagdollContext {
@@ -431,6 +433,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     if (!settings) return false;
     settings->mSkeleton = skeleton;
     settings->mParts.resize(kBoneCount);
+    JPH::Mat44 jointMatrices[kBoneCount];
 
     for (int i = 0; i < kBoneCount; ++i) {
         JPH::RagdollSettings::Part& part = settings->mParts[i];
@@ -449,6 +452,8 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
             part.SetShape(new JPH::SphereShape(kCollisionRadii[0]));
             part.mPosition = ToJoltPosition(positions[0]);
             part.mRotation = GetRootRotation(matrices[context.boneIndex[0]]);
+            jointMatrices[i] = JPH::Mat44::sRotationTranslation(
+                part.mRotation, ToJoltVector(positions[i]));
             context.boneLength[0] = 0.0f;
             continue;
         }
@@ -472,6 +477,8 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         const JPH::Vec3 direction = ToJoltVector(segment).Normalized();
         part.mPosition = ToJoltPosition(midpoint);
         part.mRotation = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), direction);
+        jointMatrices[i] = JPH::Mat44::sRotationTranslation(
+            part.mRotation, ToJoltVector(midpoint));
 
         JPH::Ref<JPH::SwingTwistConstraintSettings> joint = new JPH::SwingTwistConstraintSettings();
         if (!joint) return false;
@@ -499,7 +506,10 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
 
     settings->Stabilize();
     settings->CalculateConstraintPriorities();
-    settings->DisableParentChildCollisions();
+    // Exclude non-adjacent body pairs that already overlap in the ped's
+    // starting animation pose. Without this pose-aware filter, the first
+    // solver step can explosively push arms/legs away from the torso.
+    settings->DisableParentChildCollisions(jointMatrices, 0.015f);
 
     const JPH::CollisionGroup::GroupID groupID =
         static_cast<JPH::CollisionGroup::GroupID>(g_nextRagdollGroup++);
@@ -532,7 +542,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         }
         context.worldPositionValid[i] = true;
     }
-    ragdoll_diag::Write("Jolt articulated rig ready: model=%d bones=%d joints=%d",
+    ragdoll_diag::Write("Jolt articulated rig ready: model=%d bones=%d joints=%d; initial overlap filtering enabled",
          context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()));
     return true;
 }
