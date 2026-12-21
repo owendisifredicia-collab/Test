@@ -22,6 +22,9 @@ namespace gta4jolt {
 
 class BroadPhaseLayers final : public JPH::BroadPhaseLayerInterface {
 public:
+#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED) || defined(JPH_DEBUG_RENDERER)
+    const char *GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override { return "MOVING"; }
+#endif
     JPH::uint GetNumBroadPhaseLayers() const override { return 1; }
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer) const override {
         return JPH::BroadPhaseLayer(0);
