@@ -1,0 +1,73 @@
+name: Build GTA4 Ragdoll with Jolt Physics
+on:
+  push:
+    branches: [gta4-ragdoll-jolt]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+      - name: Pin and build Jolt Physics 5.7.0 for Android ARM64
+        run: |
+          git clone --depth 1 --branch v5.7.0 https://github.com/jrouwe/JoltPhysics.git /tmp/JoltPhysics
+          cmake -S /tmp/JoltPhysics/Build -B /tmp/JoltPhysics/build-android \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DJPH_BUILD_SHARED_LIBS=OFF \
+            -DOVERRIDE_CXX_FLAGS=OFF \
+            -DINTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DGENERATE_DEBUG_SYMBOLS=OFF \
+            -DENABLE_ALL_WARNINGS=OFF \
+            -DENABLE_INSTALL=OFF
+          cmake --build /tmp/JoltPhysics/build-android --target Jolt --parallel 2
+          JOLT_LIB="$(find /tmp/JoltPhysics/build-android -name libJolt.a -print -quit)"
+          test -n "$JOLT_LIB"
+          mkdir -p unpacked-source/external
+          cp "$JOLT_LIB" unpacked-source/external/libJolt.a
+          cp -R /tmp/JoltPhysics/Jolt unpacked-source/external/
+      - name: Get pinned AML headers
+        run: |
+          git clone https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
+          git -C /tmp/aml checkout 69451dcf99c00b25a666e40cebf990551bb6d145
+          mkdir -p unpacked-source/include
+          cp -R /tmp/aml/mod unpacked-source/include/
+      - name: Get pinned GTA SA Android PSDK
+        run: |
+          git clone https://github.com/AndroidModLoader/aml-psdk.git /tmp/aml-psdk
+          git -C /tmp/aml-psdk checkout 95838a13efc10b9e20fba51ec11cb7f4c1611f88
+          mkdir -p unpacked-source/external/aml-psdk
+          cp -R /tmp/aml-psdk/. unpacked-source/external/aml-psdk/
+      - name: Run host solver regression tests
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            unpacked-source/tests/solver_tests.cpp -o /tmp/ragdoll_solver_tests
+          /tmp/ragdoll_solver_tests
+      - name: Build AML plugin for ARM64
+        run: |
+          ndk-build NDK_PROJECT_PATH=unpacked-source \
+            APP_BUILD_SCRIPT=unpacked-source/jni/Android.mk \
+            NDK_APPLICATION_MK=unpacked-source/jni/Application.mk \
+            NDK_LIBS_OUT=unpacked-source/output
+      - name: Package mod and editable INI
+        run: |
+          mkdir -p package/mods package/configs
+          cp unpacked-source/output/arm64-v8a/libGTA4Ragdoll.so package/mods/
+          cp unpacked-source/GTA4Ragdoll.ini package/configs/
+          cp /tmp/JoltPhysics/LICENSE package/JOLT-LICENSE.txt
+          printf 'Jolt Physics v5.7.0 (MIT)\n' > package/PHYSICS-ENGINE.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GTA4Ragdoll-Jolt-AML-ARM64
+          path: package/
+          if-no-files-found: error
