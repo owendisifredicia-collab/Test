@@ -510,7 +510,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         context.worldPositionValid[i] = true;
     }
     LOGI("Jolt articulated rig ready: model=%d bones=%d joints=%d",
-         context.modelIndex, kBoneCount, context.joltRagdoll->GetConstraintCount());
+         context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()));
     return true;
 }
 static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float cosine, float sine) {

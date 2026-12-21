@@ -13,7 +13,6 @@
 
 #include <cstdarg>
 #include <cstdio>
-#include <new>
 
 namespace gta4jolt {
 
@@ -58,17 +57,13 @@ public:
         // Jolt allocators and worker infrastructure must be created only after
         // its default allocator and type registry have been installed.
         JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new (std::nothrow) JPH::Factory();
-        if (!JPH::Factory::sInstance) {
-            JOLT_LOGW("Jolt factory allocation failed");
-            return false;
-        }
+        JPH::Factory::sInstance = new JPH::Factory();
         JPH::RegisterTypes();
         JPH::Trace = &gta4jolt::Trace;
 
-        m_tempAllocator = new (std::nothrow) JPH::TempAllocatorImpl(4 * 1024 * 1024);
-        m_jobSystem = new (std::nothrow) JPH::JobSystemThreadPool(1024, 128, 0);
-        if (!m_tempAllocator || !m_jobSystem || !JPH::VerifyJoltVersion()) {
+        m_tempAllocator = new JPH::TempAllocatorImpl(4 * 1024 * 1024);
+        m_jobSystem = new JPH::JobSystemThreadPool(1024, 128, 0);
+        if (!m_tempAllocator || !m_jobSystem || !JPH::VerifyJoltVersionID()) {
             JOLT_LOGW("Jolt runtime allocation or ABI check failed");
             return false;
         }
