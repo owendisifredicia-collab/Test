@@ -16,6 +16,7 @@
 #include <aml-psdk/renderware/RpSkin.h>
 
 #include "ragdoll_solver.h"
+#include "ragdoll_anatomy.h"
 #include "diagnostics.h"
 #include "jolt_runtime.h"
 
@@ -60,18 +61,22 @@ struct Config {
     int solverIterations = 12;
     int recoveryBlendMs = 1300;
     int fireReactionIntervalMs = 720;
+    int collisionDebounceMs = 350;
+    float humanMassKg = 70.0f;
+    float maxBodyLinearVelocity = 18.0f;
+    float maxBodyAngularVelocity = 12.0f;
     float activationRadius = 42.0f;
     float minDamage = 7.0f;
-    float collisionDamageThreshold = 1.2f;
+    float collisionDamageThreshold = 3.5f;
     float gravity = 9.81f;
     float damping = 0.965f;
     float jointStiffness = 0.82f;
     float groundFriction = 0.68f;
     float groundRestitution = 0.06f;
-    float impactStrength = 3.8f;
-    float upwardImpulse = 0.6f;
-    float angularImpulse = 1.65f;
-    float rootForceMultiplier = 0.10f;
+    float impactStrength = 2.4f;
+    float upwardImpulse = 0.15f;
+    float angularImpulse = 0.55f;
+    float rootForceMultiplier = 0.0f;
 };
 
 Config g_cfg;
@@ -93,13 +98,7 @@ constexpr BoneDef kBones[kBoneCount] = {
 
 // Relative inverse masses, collision radii and maximum joint bend angles.
 // Values are calibrated for the compact stock SA pedestrian skeleton (game units).
-constexpr float kInverseMasses[kBoneCount] = {
-    0.0f, 0.72f, 0.68f, 0.62f, 0.72f, 1.15f, 0.95f,
-    1.00f, 1.35f, 1.45f, 1.25f, 0.90f,
-    1.00f, 1.35f, 1.45f, 1.25f, 0.90f,
-    1.10f, 1.28f, 1.00f, 0.82f,
-    1.10f, 1.28f, 1.00f, 0.82f
-};
+
 constexpr float kCollisionRadii[kBoneCount] = {
     0.15f, 0.12f, 0.12f, 0.11f, 0.075f, 0.12f, 0.07f,
     0.065f, 0.075f, 0.065f, 0.055f, 0.035f,
@@ -140,6 +139,7 @@ struct RagdollContext {
     uint32_t triggerStartedAt = 0;
     uint32_t lastFrame = UINT32_MAX;
     uint32_t lastCollisionTime = 0;
+    uint32_t lastCollisionAcceptedAt = 0;
     uint32_t lastFireKickAt = 0;
     ragdoll::Vec3 rootLocalOffset{};
     ragdoll::Vec3 pendingDirection{0.0f, 0.0f, 1.0f};
@@ -219,6 +219,10 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "SolverIterations")) g_cfg.solverIterations = ReadInt(value, g_cfg.solverIterations, 2, 16);
     else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 4000);
     else if (!std::strcmp(key, "FireReactionIntervalMs")) g_cfg.fireReactionIntervalMs = ReadInt(value, g_cfg.fireReactionIntervalMs, 300, 2000);
+    else if (!std::strcmp(key, "CollisionDebounceMs")) g_cfg.collisionDebounceMs = ReadInt(value, g_cfg.collisionDebounceMs, 100, 1500);
+    else if (!std::strcmp(key, "HumanMassKg")) g_cfg.humanMassKg = ReadFloat(value, g_cfg.humanMassKg, 30.0f, 150.0f);
+    else if (!std::strcmp(key, "MaxBodyLinearVelocity")) g_cfg.maxBodyLinearVelocity = ReadFloat(value, g_cfg.maxBodyLinearVelocity, 3.0f, 40.0f);
+    else if (!std::strcmp(key, "MaxBodyAngularVelocity")) g_cfg.maxBodyAngularVelocity = ReadFloat(value, g_cfg.maxBodyAngularVelocity, 2.0f, 30.0f);
     else if (!std::strcmp(key, "ActivationRadius")) g_cfg.activationRadius = ReadFloat(value, g_cfg.activationRadius, 8.0f, 100.0f);
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
     else if (!std::strcmp(key, "CollisionDamageThreshold")) g_cfg.collisionDamageThreshold = ReadFloat(value, g_cfg.collisionDamageThreshold, 0.1f, 20.0f);
@@ -259,17 +263,21 @@ static const char* kDefaultIni =
 "[Physics]\n"
 "RecoveryBlendMs = 1300\n"
 "FireReactionIntervalMs = 720\n"
+"CollisionDebounceMs = 350\n"
+"HumanMassKg = 70.0\n"
+"MaxBodyLinearVelocity = 18.0\n"
+"MaxBodyAngularVelocity = 12.0\n"
 "MinDamage = 7.0\n"
-"CollisionDamageThreshold = 1.2\n"
+"CollisionDamageThreshold = 3.5\n"
 "Gravity = 9.81\n"
 "Damping = 0.965\n"
 "JointStiffness = 0.65\n"
 "GroundFriction = 0.68\n"
 "GroundRestitution = 0.06\n"
-"ImpactStrength = 3.8\n"
-"UpwardImpulse = 0.6\n"
-"AngularImpulse = 1.65\n"
-"RootForceMultiplier = 0.10\n";
+"ImpactStrength = 2.4\n"
+"UpwardImpulse = 0.15\n"
+"AngularImpulse = 0.55\n"
+"RootForceMultiplier = 0.0\n";
 
 static void LoadConfig() {
     char path[512];
@@ -476,9 +484,15 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         const float dampingLoss = 1.0f - g_cfg.damping;
         part.mLinearDamping = 0.04f + dampingLoss * 2.0f;
         part.mAngularDamping = 0.06f + dampingLoss * 3.0f;
-        part.mMaxAngularVelocity = 20.0f;
+        part.mMaxLinearVelocity = g_cfg.maxBodyLinearVelocity;
+        part.mMaxAngularVelocity = g_cfg.maxBodyAngularVelocity;
         part.mAllowSleeping = false;
         part.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        if (i > 0) {
+            part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            part.mMassPropertiesOverride.mMass = ragdoll_anatomy::kSegmentMassKg[i] *
+                (g_cfg.humanMassKg / ragdoll_anatomy::kNominalArticulatedMassKg);
+        }
 
         if (i == 0) {
             part.SetShape(new JPH::SphereShape(kCollisionRadii[0]));
@@ -564,8 +578,9 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         }
         context.worldPositionValid[i] = true;
     }
-    ragdoll_diag::Write("Jolt articulated rig ready: model=%d bones=%d joints=%d; initial overlap filtering enabled",
-         context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()));
+    ragdoll_diag::Write("Jolt anatomical rig ready: model=%d bones=%d joints=%d mass=%.1fkg; pelvis remains GTA-anchored",
+         context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()),
+         g_cfg.humanMassKg);
     return true;
 }
 static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float cosine, float sine) {
@@ -698,6 +713,10 @@ static ragdoll::Vec3 PedHitPoint(CPed* ped, ePedPieceTypes hitZone) {
 static void SetPendingImpact(RagdollContext& context, ragdoll::Vec3 point,
                              ragdoll::Vec3 direction, float strength, float lift,
                              uint32_t now, bool waitForGetup) {
+    if (context.pendingKick && strength <= context.pendingStrength) {
+        context.waitForGetup = context.waitForGetup || waitForGetup;
+        return;
+    }
     context.pending = !context.active;
     context.pendingKick = true;
     context.pendingPoint = point;
@@ -719,6 +738,7 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
                           calculator->m_eWeaponUsed == WEAPONTYPE_ANYMELEE;
     if (killed && !g_cfg.deathTrigger) return;
     if ((vehicleHit || jumpedVehicle) && !g_cfg.vehicleImpact) return;
+    if (vehicleHit && !killed) return; // Debounced physical collision path owns non-lethal vehicle impacts.
     if (!killed && !vehicleHit && !jumpedVehicle && !g_cfg.damageTrigger) return;
     if (!killed && !jumpedVehicle && meleeHit &&
         (!std::isfinite(calculator->m_fRawDamage) || calculator->m_fRawDamage < 0.5f)) return;
@@ -740,9 +760,9 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
 
     RagdollContext* context = AllocateContext(ped);
     if (!context) return;
-    const float damageScale = killed ? 1.15f : (calculator->m_fRawDamage > 0.0f ? calculator->m_fRawDamage / 18.0f : 0.65f);
+    const float damageScale = killed ? 1.10f : (calculator->m_fRawDamage > 0.0f ? calculator->m_fRawDamage / 22.0f : 0.5f);
     const float strength = g_cfg.impactStrength *
-        (damageScale < 0.65f ? 0.65f : (damageScale > 1.35f ? 1.35f : damageScale));
+        (damageScale < 0.35f ? 0.35f : (damageScale > 1.20f ? 1.20f : damageScale));
     const bool waitForGetup = !ped->bIsStanding ||
         ped->m_ePedState == PEDSTATE_FALL || ped->m_ePedState == PEDSTATE_STAGGER ||
         ped->m_ePedState == PEDSTATE_ON_FIRE;
@@ -760,7 +780,7 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
                           impactDirection.y * context->pendingStrength * forceScale,
                           (impactDirection.z * context->pendingStrength + context->pendingLift) * forceScale);
         const float forceLength = std::sqrt(rootForce.x * rootForce.x + rootForce.y * rootForce.y + rootForce.z * rootForce.z);
-        constexpr float kMaxRootForce = 280.0f;
+        constexpr float kMaxRootForce = 100.0f;
         if (forceLength > kMaxRootForce) {
             const float ratio = kMaxRootForce / forceLength;
             rootForce.x *= ratio;
@@ -772,10 +792,20 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
 }
 
 static void QueuePhysicalCollision(CPed* ped, RagdollContext*& context, uint32_t now) {
-    if (!g_cfg.pedCollisionTrigger || !ped || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
+    if ((!g_cfg.pedCollisionTrigger && !g_cfg.vehicleImpact) ||
+        !ped || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
     const uint32_t stamp = ped->m_nLastCollisionTime;
     if (stamp == 0 || (context && stamp == context->lastCollisionTime)) return;
-    if (static_cast<uint32_t>(now - stamp) > 120u) return;
+    if (static_cast<uint32_t>(now - stamp) > 120u) {
+        if (context) context->lastCollisionTime = stamp;
+        return;
+    }
+    if (context && context->lastCollisionAcceptedAt != 0 &&
+        static_cast<uint32_t>(now - context->lastCollisionAcceptedAt) <
+            static_cast<uint32_t>(g_cfg.collisionDebounceMs)) {
+        context->lastCollisionTime = stamp;
+        return;
+    }
 
     CEntity* source = ped->m_pDamageEntity;
     if (!source || (!source->IsPed() && !source->IsVehicle())) {
@@ -788,9 +818,18 @@ static void QueuePhysicalCollision(CPed* ped, RagdollContext*& context, uint32_t
             }
         }
     }
-    if (!source || (!source->IsPed() && !source->IsVehicle())) return;
+    if (!source || (!source->IsPed() && !source->IsVehicle())) {
+        if (context) context->lastCollisionTime = stamp;
+        return;
+    }
+    if ((source->IsPed() && !g_cfg.pedCollisionTrigger) ||
+        (source->IsVehicle() && !g_cfg.vehicleImpact)) return;
+
     const float intensity = ped->m_fDamageIntensity;
-    if (!std::isfinite(intensity) || intensity < g_cfg.collisionDamageThreshold) return;
+    if (!std::isfinite(intensity) || intensity < g_cfg.collisionDamageThreshold) {
+        if (context) context->lastCollisionTime = stamp;
+        return;
+    }
 
     const ragdoll::Vec3 pedPosition = ToVec(ped->GetPosition());
     ragdoll::Vec3 point = ToVec(ped->m_vecLastCollisionPosn);
@@ -806,11 +845,13 @@ static void QueuePhysicalCollision(CPed* ped, RagdollContext*& context, uint32_t
     if (!context) context = AllocateContext(ped);
     if (!context) return;
     context->lastCollisionTime = stamp;
-    const float scale = ragdoll::Clamp(std::sqrt(intensity) * 0.45f, 0.55f, 1.4f);
+    context->lastCollisionAcceptedAt = now;
+    const float scale = ragdoll::Clamp(std::sqrt(intensity) * 0.35f, 0.25f, 1.0f);
     SetPendingImpact(*context, point, direction, g_cfg.impactStrength * scale,
-                     0.25f, now, !ped->bIsStanding || ped->m_ePedState == PEDSTATE_FALL);
-    ragdoll_diag::Write("ped physical collision trigger: model=%d source=%s intensity=%.2f",
-                        ped->m_nModelIndex, source->IsPed() ? "ped" : "vehicle", intensity);
+                     0.10f, now, !ped->bIsStanding || ped->m_ePedState == PEDSTATE_FALL);
+    ragdoll_diag::Write("physical contact accepted: model=%d source=%s intensity=%.2f debounce=%dms",
+                        ped->m_nModelIndex, source->IsPed() ? "ped" : "vehicle",
+                        intensity, g_cfg.collisionDebounceMs);
 }
 
 static bool IsBurningPed(CPed* ped) {
@@ -968,60 +1009,43 @@ static void ApplyPendingJoltImpulse(RagdollContext& context) {
     JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
     const JPH::Vec3 direction = ToJoltVector(context.pendingDirection).Normalized();
 
-    // A hit should enter the articulated body locally and propagate through
-    // the joints. Applying the same hit to all 24 links makes the limbs spin
-    // independently and destroys the silhouette.
-    constexpr int kImpactedBodyCount = 4;
-    int nearest[kImpactedBodyCount] = {-1, -1, -1, -1};
-    float nearestDistanceSq[kImpactedBodyCount] = {
-        1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f
-    };
+    // Apply the contact to the single nearest anatomical segment. The joint
+    // chain propagates it; independently impulsing four limbs breaks silhouette.
+    int nearest = -1;
+    float nearestDistanceSq = 1.0e30f;
     for (int i = 1; i < kBoneCount; ++i) {
         const ragdoll::Vec3 position =
             FromJoltPosition(bodies.GetPosition(context.joltRagdoll->GetBodyID(i)));
         const ragdoll::Vec3 delta = ragdoll::Sub(position, context.pendingPoint);
         const float distanceSq = ragdoll::Dot(delta, delta);
-        for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
-            if (distanceSq >= nearestDistanceSq[slot]) continue;
-            for (int move = kImpactedBodyCount - 1; move > slot; --move) {
-                nearest[move] = nearest[move - 1];
-                nearestDistanceSq[move] = nearestDistanceSq[move - 1];
-            }
-            nearest[slot] = i;
-            nearestDistanceSq[slot] = distanceSq;
-            break;
+        if (distanceSq < nearestDistanceSq) {
+            nearestDistanceSq = distanceSq;
+            nearest = i;
         }
     }
 
-    float weights[kImpactedBodyCount]{};
-    float weightSum = 0.0f;
-    for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
-        if (nearest[slot] < 0) continue;
-        weights[slot] = 1.0f / (1.0f + nearestDistanceSq[slot] * 1.5f);
-        weightSum += weights[slot];
-    }
-    if (weightSum > 0.0f) {
-        const float totalImpulse = context.pendingStrength * 2.0f;
-        for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
-            if (nearest[slot] < 0) continue;
-            const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(nearest[slot]);
-            const ragdoll::Vec3 center = FromJoltPosition(bodies.GetPosition(bodyID));
-            const float weight = weights[slot] / weightSum;
-            JPH::Vec3 impulse = direction * (totalImpulse * weight);
-            impulse += JPH::Vec3(0.0f, 0.0f, context.pendingLift * 0.35f * weight);
-            bodies.AddImpulse(bodyID, impulse);
+    if (nearest >= 0) {
+        const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(nearest);
+        const ragdoll::Vec3 center = FromJoltPosition(bodies.GetPosition(bodyID));
+        const float impulseMagnitude = ragdoll::Clamp(context.pendingStrength, 0.0f, 6.0f);
+        JPH::Vec3 impulse = direction * impulseMagnitude;
+        impulse += JPH::Vec3(0.0f, 0.0f,
+            ragdoll::Clamp(context.pendingLift, 0.0f, 1.0f) * 0.10f);
+        bodies.AddImpulse(bodyID, impulse);
 
-            // Add only a small, bounded off-centre torque. AddImpulse at a
-            // point already creates torque, so do not apply that torque twice.
-            ragdoll::Vec3 lever = ragdoll::Sub(context.pendingPoint, center);
-            const float leverLength = ragdoll::Length(lever);
-            if (leverLength > 0.55f)
-                lever = ragdoll::Mul(lever, 0.55f / leverLength);
-            const ragdoll::Vec3 angular = ragdoll::Mul(
-                ragdoll::Cross(lever, FromJoltVector(impulse)),
-                g_cfg.angularImpulse * 0.12f);
-            bodies.AddAngularImpulse(bodyID, ToJoltVector(angular));
-        }
+        // A small, capped angular impulse retains a little off-centre response
+        // without applying a second large torque on top of the linear impulse.
+        ragdoll::Vec3 lever = ragdoll::Sub(context.pendingPoint, center);
+        const float leverLength = ragdoll::Length(lever);
+        if (leverLength > 0.35f)
+            lever = ragdoll::Mul(lever, 0.35f / leverLength);
+        ragdoll::Vec3 angular = ragdoll::Mul(
+            ragdoll::Cross(lever, FromJoltVector(impulse)),
+            g_cfg.angularImpulse * 0.04f);
+        const float angularLength = ragdoll::Length(angular);
+        if (angularLength > 0.75f)
+            angular = ragdoll::Mul(angular, 0.75f / angularLength);
+        bodies.AddAngularImpulse(bodyID, ToJoltVector(angular));
     }
     context.pendingKick = false;
 }
