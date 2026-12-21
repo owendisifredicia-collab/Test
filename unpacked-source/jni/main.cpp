@@ -56,8 +56,7 @@ struct Config {
     int updateIntervalMs = 20;
     int solverIterations = 12;
     int durationMs = 3000;
-    int recoveryBlendMs = 750;
-    int impactMotorRelaxMs = 320;
+    int recoveryBlendMs = 1300;
     float activationRadius = 42.0f;
     float minDamage = 7.0f;
     float gravity = 9.81f;
@@ -108,11 +107,19 @@ constexpr float DegToRad(float degrees) { return degrees * 0.0174532925199432957
 // Swing half-cone limits: torso/head are kept compact, while shoulders/hips
 // retain broad motion and elbows/knees are prevented from folding in every direction.
 constexpr float kMaxBendDegrees[kBoneCount] = {
-    180.0f, 30.0f, 28.0f, 38.0f, 28.0f, 22.0f, 18.0f,
-    35.0f, 85.0f, 120.0f, 65.0f, 40.0f,
-    35.0f, 85.0f, 120.0f, 65.0f, 40.0f,
-    80.0f, 120.0f, 55.0f, 35.0f,
-    80.0f, 120.0f, 55.0f, 35.0f
+    180.0f, 32.0f, 28.0f, 25.0f, 35.0f, 25.0f, 18.0f,
+    75.0f, 90.0f, 65.0f, 55.0f, 35.0f,
+    75.0f, 90.0f, 65.0f, 55.0f, 35.0f,
+    75.0f, 65.0f, 45.0f, 35.0f,
+    75.0f, 65.0f, 45.0f, 35.0f
+};
+// Axial twist is more restricted at elbows, knees and the neck than at hips/shoulders.
+constexpr float kMaxTwistDegrees[kBoneCount] = {
+    180.0f, 25.0f, 25.0f, 30.0f, 25.0f, 20.0f, 15.0f,
+    45.0f, 55.0f, 18.0f, 28.0f, 20.0f,
+    45.0f, 55.0f, 18.0f, 28.0f, 20.0f,
+    40.0f, 12.0f, 25.0f, 18.0f,
+    40.0f, 12.0f, 25.0f, 18.0f
 };
 
 struct RagdollContext {
@@ -128,7 +135,6 @@ struct RagdollContext {
     uint32_t recoveryStartedAt = 0;
     uint32_t pendingSince = 0;
     uint32_t lastFrame = UINT32_MAX;
-    uint32_t motorRelaxUntil = 0;
     ragdoll::Vec3 pendingDirection{0.0f, 0.0f, 1.0f};
     ragdoll::Vec3 pendingPoint{};
     float pendingStrength = 0.0f;
@@ -202,8 +208,7 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "UpdateIntervalMs")) g_cfg.updateIntervalMs = ReadInt(value, g_cfg.updateIntervalMs, 16, 66);
     else if (!std::strcmp(key, "SolverIterations")) g_cfg.solverIterations = ReadInt(value, g_cfg.solverIterations, 2, 16);
     else if (!std::strcmp(key, "DurationMs")) g_cfg.durationMs = ReadInt(value, g_cfg.durationMs, 500, 10000);
-    else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 3000);
-    else if (!std::strcmp(key, "ImpactMotorRelaxMs")) g_cfg.impactMotorRelaxMs = ReadInt(value, g_cfg.impactMotorRelaxMs, 0, 3000);
+    else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 4000);
     else if (!std::strcmp(key, "ActivationRadius")) g_cfg.activationRadius = ReadFloat(value, g_cfg.activationRadius, 8.0f, 100.0f);
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
     else if (!std::strcmp(key, "Gravity")) g_cfg.gravity = ReadFloat(value, g_cfg.gravity, 0.0f, 30.0f);
@@ -238,9 +243,8 @@ static const char* kDefaultIni =
 "SolverIterations = 12\n"
 "\n"
 "[Physics]\n"
-"DurationMs = 3000\n"
-"RecoveryBlendMs = 750\n"
-"ImpactMotorRelaxMs = 320\n"
+"DurationMs = 4500\n"
+"RecoveryBlendMs = 1300\n"
 "MinDamage = 7.0\n"
 "Gravity = 9.81\n"
 "Damping = 0.965\n"
@@ -493,14 +497,12 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         const float swingLimit = DegToRad(kMaxBendDegrees[i]);
         joint->mNormalHalfConeAngle = swingLimit;
         joint->mPlaneHalfConeAngle = swingLimit;
-        joint->mTwistMinAngle = -DegToRad(45.0f);
-        joint->mTwistMaxAngle = DegToRad(45.0f);
-        joint->mMaxFrictionTorque = 5.0f;
-        const float motorStiffness = g_cfg.jointStiffness;
-        joint->mSwingMotorSettings = JPH::MotorSettings(
-            0.5f + 2.2f * motorStiffness, 0.85f, 0.0f, 55.0f * motorStiffness);
-        joint->mTwistMotorSettings = JPH::MotorSettings(
-            0.5f + 2.0f * motorStiffness, 0.90f, 0.0f, 35.0f * motorStiffness);
+        const float twistLimit = DegToRad(kMaxTwistDegrees[i]);
+        joint->mTwistMinAngle = -twistLimit;
+        joint->mTwistMaxAngle = twistLimit;
+        // Passive friction only. Active pose motors were pulling every limb
+        // toward the initial standing pose after impact, fighting the fall.
+        joint->mMaxFrictionTorque = 0.25f + 0.75f * g_cfg.jointStiffness;
         part.mToParent = joint;
     }
 
@@ -520,18 +522,10 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
 
     context.joltRagdoll = created;
     context.joltRagdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
-    for (int i = 0; i < context.joltRagdoll->GetConstraintCount(); ++i) {
-        auto* joint = static_cast<JPH::SwingTwistConstraint*>(context.joltRagdoll->GetConstraint(i));
-        joint->SetTargetOrientationCS(JPH::Quat::sIdentity());
-        joint->SetSwingMotorState(JPH::EMotorState::PositionAndVelocity);
-        joint->SetTwistMotorState(JPH::EMotorState::PositionAndVelocity);
-    }
-
     BuildHierarchyTree(hierarchy, context);
     context.clump = ped->m_pRwClump;
     context.hierarchy = hierarchy;
     context.modelIndex = ped->m_nModelIndex;
-    context.motorRelaxUntil = 0;
     for (int i = 0; i < kBoneCount; ++i) {
         if (i == 0) {
             context.previousBodyPosition[i] = positions[i];
@@ -742,42 +736,66 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
     }
 }
 
-static void SetJointMotors(RagdollContext& context, bool enabled) {
-    if (!context.joltRagdoll) return;
-    const JPH::EMotorState state = enabled
-        ? JPH::EMotorState::PositionAndVelocity : JPH::EMotorState::Off;
-    for (int i = 0; i < context.joltRagdoll->GetConstraintCount(); ++i) {
-        auto* joint = static_cast<JPH::SwingTwistConstraint*>(context.joltRagdoll->GetConstraint(i));
-        joint->SetSwingMotorState(state);
-        joint->SetTwistMotorState(state);
-    }
-}
-
 static void ApplyPendingJoltImpulse(RagdollContext& context) {
     if (!context.joltRagdoll || !context.pendingKick) return;
     JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
     const JPH::Vec3 direction = ToJoltVector(context.pendingDirection).Normalized();
-    const JPH::RVec3 impactPoint = ToJoltPosition(context.pendingPoint);
+
+    // A hit should enter the articulated body locally and propagate through
+    // the joints. Applying the same hit to all 24 links makes the limbs spin
+    // independently and destroys the silhouette.
+    constexpr int kImpactedBodyCount = 4;
+    int nearest[kImpactedBodyCount] = {-1, -1, -1, -1};
+    float nearestDistanceSq[kImpactedBodyCount] = {
+        1.0e30f, 1.0e30f, 1.0e30f, 1.0e30f
+    };
     for (int i = 1; i < kBoneCount; ++i) {
-        const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(i);
-        const ragdoll::Vec3 bodyPosition = FromJoltPosition(bodies.GetPosition(bodyID));
-        const float distance = ragdoll::Length(ragdoll::Sub(bodyPosition, context.pendingPoint));
-        const float falloff = 1.0f / (1.0f + distance * 0.55f);
-        JPH::Vec3 impulse = direction * (context.pendingStrength * 0.24f * falloff);
-        impulse += JPH::Vec3(0.0f, 0.0f, context.pendingLift * 0.18f * falloff);
-        JPH::RVec3 bodyPositionJolt;
-        JPH::Quat bodyRotation;
-        bodies.GetPositionAndRotation(bodyID, bodyPositionJolt, bodyRotation);
-        const JPH::Vec3 lever(
-            static_cast<float>(impactPoint.GetX() - bodyPositionJolt.GetX()),
-            static_cast<float>(impactPoint.GetY() - bodyPositionJolt.GetY()),
-            static_cast<float>(impactPoint.GetZ() - bodyPositionJolt.GetZ()));
-        bodies.AddImpulse(bodyID, impulse, impactPoint);
-        bodies.AddAngularImpulse(bodyID, lever.Cross(impulse) * g_cfg.angularImpulse);
+        const ragdoll::Vec3 position =
+            FromJoltPosition(bodies.GetPosition(context.joltRagdoll->GetBodyID(i)));
+        const ragdoll::Vec3 delta = ragdoll::Sub(position, context.pendingPoint);
+        const float distanceSq = ragdoll::Dot(delta, delta);
+        for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
+            if (distanceSq >= nearestDistanceSq[slot]) continue;
+            for (int move = kImpactedBodyCount - 1; move > slot; --move) {
+                nearest[move] = nearest[move - 1];
+                nearestDistanceSq[move] = nearestDistanceSq[move - 1];
+            }
+            nearest[slot] = i;
+            nearestDistanceSq[slot] = distanceSq;
+            break;
+        }
     }
-    context.motorRelaxUntil = CTimer::GetTimeMS() +
-        static_cast<uint32_t>(g_cfg.impactMotorRelaxMs);
-    SetJointMotors(context, false);
+
+    float weights[kImpactedBodyCount]{};
+    float weightSum = 0.0f;
+    for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
+        if (nearest[slot] < 0) continue;
+        weights[slot] = 1.0f / (1.0f + nearestDistanceSq[slot] * 1.5f);
+        weightSum += weights[slot];
+    }
+    if (weightSum > 0.0f) {
+        const float totalImpulse = context.pendingStrength * 2.0f;
+        for (int slot = 0; slot < kImpactedBodyCount; ++slot) {
+            if (nearest[slot] < 0) continue;
+            const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(nearest[slot]);
+            const ragdoll::Vec3 center = FromJoltPosition(bodies.GetPosition(bodyID));
+            const float weight = weights[slot] / weightSum;
+            JPH::Vec3 impulse = direction * (totalImpulse * weight);
+            impulse += JPH::Vec3(0.0f, 0.0f, context.pendingLift * 0.35f * weight);
+            bodies.AddImpulse(bodyID, impulse);
+
+            // Add only a small, bounded off-centre torque. AddImpulse at a
+            // point already creates torque, so do not apply that torque twice.
+            ragdoll::Vec3 lever = ragdoll::Sub(context.pendingPoint, center);
+            const float leverLength = ragdoll::Length(lever);
+            if (leverLength > 0.55f)
+                lever = ragdoll::Mul(lever, 0.55f / leverLength);
+            const ragdoll::Vec3 angular = ragdoll::Mul(
+                ragdoll::Cross(lever, FromJoltVector(impulse)),
+                g_cfg.angularImpulse * 0.12f);
+            bodies.AddAngularImpulse(bodyID, ToJoltVector(angular));
+        }
+    }
     context.pendingKick = false;
 }
 
@@ -869,13 +887,6 @@ static void UpdateJoltWorldForFrame(float frameDt) {
     const float fixedStep = static_cast<float>(g_cfg.updateIntervalMs) / 1000.0f;
     int steps = 0;
     while (g_joltAccumulator >= fixedStep && steps < 3) {
-        const uint32_t now = CTimer::GetTimeMS();
-        for (int i = 0; i < kMaxActivePeds; ++i) {
-            RagdollContext& context = g_contexts[i];
-            if (!context.active || !context.joltRagdoll) continue;
-            SetJointMotors(context,
-                static_cast<int32_t>(now - context.motorRelaxUntil) >= 0);
-        }
         if (!gta4jolt::GetWorld().Step(fixedStep)) {
             if (!g_loggedJoltStepError) {
                 LOGW("Jolt physics update returned an error; current frame skipped");
@@ -939,8 +950,10 @@ static void UpdateRagdoll(CPed* ped) {
     float poseBlend = 1.0f;
     if (context->recovering && g_cfg.recoveryBlendMs > 0) {
         const float elapsed = static_cast<float>(now - context->recoveryStartedAt);
-        poseBlend = 1.0f - elapsed / static_cast<float>(g_cfg.recoveryBlendMs);
-        poseBlend = poseBlend < 0.0f ? 0.0f : (poseBlend > 1.0f ? 1.0f : poseBlend);
+        float t = elapsed / static_cast<float>(g_cfg.recoveryBlendMs);
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        const float eased = t * t * (3.0f - 2.0f * t);
+        poseBlend = 1.0f - eased;
     }
     ApplyRagdollPose(*context, poseBlend);
 }
