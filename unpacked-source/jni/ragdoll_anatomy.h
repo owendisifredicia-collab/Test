@@ -7,9 +7,9 @@ namespace ragdoll_anatomy {
 // The remaining links sum to 69.8 kg; runtime scaling supports different body
 // mass presets without changing the anatomical proportions.
 constexpr int kSegmentCount = 25;
-constexpr float kNominalArticulatedMassKg = 69.8f;
+constexpr float kNominalArticulatedMassKg = 80.0f;
 constexpr float kSegmentMassKg[kSegmentCount] = {
-    0.0f,  // pelvis anchor (kinematic)
+    10.2f, // pelvis body (dynamic for corpses)
     15.0f, 8.0f, 5.0f, 3.0f, 1.5f, 4.5f,  // torso, neck, head chain
     0.95f, 2.10f, 1.30f, 0.45f, 0.15f,    // left shoulder/arm/hand
     0.95f, 2.10f, 1.30f, 0.45f, 0.15f,    // right shoulder/arm/hand
@@ -19,12 +19,12 @@ constexpr float kSegmentMassKg[kSegmentCount] = {
 
 constexpr float TotalArticulatedMassKg() {
     float total = 0.0f;
-    for (int i = 1; i < kSegmentCount; ++i) total += kSegmentMassKg[i];
+    for (int i = 0; i < kSegmentCount; ++i) total += kSegmentMassKg[i];
     return total;
 }
 
 static_assert(TotalArticulatedMassKg() > 69.79f &&
               TotalArticulatedMassKg() < 69.81f,
-              "human segment masses must total approximately 69.8 kg");
+              "human segment masses must total approximately 80.0 kg");
 
 } // namespace ragdoll_anatomy
