@@ -36,6 +36,8 @@ jobs:
       - name: Build ARM64
         working-directory: /tmp/ragdoll/GTA4Ragdoll
         run: |
+          sed -i '/^static ragdoll::Vec3 Cross(/,/^}/d' jni/main.cpp
+          sed -i '/^static ragdoll::Vec3 Normalize(/,/^}/d' jni/main.cpp
           sed -i '/^static ragdoll::Vec3 ToVec(const RwV3d& v)/d' jni/main.cpp
           ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./jni/Android.mk NDK_APPLICATION_MK=./jni/Application.mk NDK_LIBS_OUT=./output
           mkdir -p package/mods package/configs
