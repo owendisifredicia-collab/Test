@@ -4,14 +4,14 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 
 ## Physics model
 
-- 25-bone stock pedestrian subset with per-bone inverse mass, collision radius, and joint bend limits.
-- Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: pelvis anchor plus capsule-shaped limb/spine segments.
+- 25-link stock pedestrian subset with per-segment anatomical mass, collider radius, and joint bend/twist limits.
+- Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: a GTA-owned kinematic pelvis anchor plus capsule-shaped limb/spine segments. Dynamic links use an explicit approximately 69.8 kg adult segment-mass profile and Jolt-calculated inertia.
 - Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits and low passive angular friction. No pose motor pulls limbs back toward the standing bind pose after impact.
-- Damage responses use the hit-zone to select a local impact point for bullets, fists and other damage. Separate state triggers cover falls, burning and death; physical collision polling adds ped/vehicle body impacts.
+- Damage responses use the hit-zone to select a local impact point for bullets, fists and other damage. A contact impulse enters only the nearest anatomical link and propagates through joints. Non-lethal vehicle hits use the physical-collision path, with an acceptance threshold and debounce to prevent continuous rubbing from repeatedly launching a ped.
 - The pelvis anchor follows the CPed world transform, not the changing vanilla fall/get-up pelvis animation. Visual HAnim joints are both rotated and translated to the simulated Jolt joint positions.
 - A live ragdoll remains fully physical while prone or dead. Blending to the stock GTA SA get-up animation begins only when the ped enters GETUP (or returns to standing after a non-fall stagger).
 - Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept/vertical PSDK line-of-sight probes, followed by friction/restitution response; this is not a full Jolt mesh-contact manifold.
-- Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
+- Linear/angular body-speed caps and conservative impact defaults limit explosive responses. Native GTA root-force injection is disabled by default to avoid double-counting vehicle impacts. Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
 
 ## Important limitation
 
@@ -41,19 +41,23 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Performance | `SolverIterations` | `12` | Jolt velocity solver steps per tick (2–16); position steps are derived from this |
 | Physics | `RecoveryBlendMs` | `1300` | Blend duration back to vanilla GETUP animation after the get-up state begins (0 disables blending) |
 | Physics | `FireReactionIntervalMs` | `720` | Interval between small fire flailing impulses |
-| Physics | `CollisionDamageThreshold` | `1.2` | Minimum GTA collision damage intensity to trigger physical ped/vehicle impact |
+| Physics | `CollisionDebounceMs` | `350` | Minimum time between accepted physical impact impulses per ped |
+| Physics | `HumanMassKg` | `70.0` | Scales the adult anatomical segment-mass profile |
+| Physics | `MaxBodyLinearVelocity` | `18.0` | Safety cap for each Jolt segment linear speed (m/s) |
+| Physics | `MaxBodyAngularVelocity` | `12.0` | Safety cap for each Jolt segment angular speed (rad/s) |
+| Physics | `CollisionDamageThreshold` | `3.5` | Minimum GTA collision damage intensity to trigger physical ped/vehicle impact |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
 | Physics | `Damping` | `0.965` | Maps to linear/angular damping of Jolt rigid bodies |
 | Physics | `JointStiffness` | `0.65` | Scales passive joint friction; active pose motors remain disabled |
 | Physics | `GroundFriction` | `0.68` | Tangential velocity removed at the floor |
 | Physics | `GroundRestitution` | `0.06` | Small vertical bounce at floor contact |
-| Physics | `ImpactStrength` | `3.8` | Articulated-body impact velocity scale |
-| Physics | `UpwardImpulse` | `0.6` | Additional vertical impact component |
-| Physics | `AngularImpulse` | `1.65` | Scales off-centre angular impulse delivered at the impact point |
-| Physics | `RootForceMultiplier` | `0.10` | Scales force sent to GTA's native ped root controller (0 disables it) |
+| Physics | `ImpactStrength` | `2.4` | Contact impulse scale; applied once to the nearest segment |
+| Physics | `UpwardImpulse` | `0.15` | Additional vertical impact component |
+| Physics | `AngularImpulse` | `0.55` | Scales the small bounded angular impulse at the impact point |
+| Physics | `RootForceMultiplier` | `0.0` | Scales force sent to GTA's native ped root controller; disabled by default to avoid duplicate vehicle impulses |
 
-All numeric settings are clamped when loaded. The default impact/root values are lower than the previous build to reduce the overly light, over-launched response. They still require in-game tuning for the exact device, ped model, and damage source.
+All numeric settings are clamped when loaded. The mass profile is an approximation for a 70 kg adult and is scaled by `HumanMassKg`; the pelvis anchor remains kinematic because GTA SA still owns the CPed entity transform. The new impulse path and collision debounce reduce repeated/duplicate force, but in-game tests are still required to tune hit thresholds for the actual collision values exposed by the target GTA SA build.
 
 ## Build
 
