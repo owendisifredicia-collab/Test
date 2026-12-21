@@ -1,0 +1,53 @@
+name: Build GTA4 Ragdoll AML ARM64
+on:
+  push:
+    branches: ["gta4-ragdoll-dev"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+      - name: Get AML headers
+        run: |
+          git clone https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
+          git -C /tmp/aml checkout 69451dcf99c00b25a666e40cebf990551bb6d145
+          mkdir -p include
+          cp -R /tmp/aml/mod include/
+      - name: Get GTA SA Android PSDK
+        run: |
+          git clone https://github.com/AndroidModLoader/aml-psdk.git external/aml-psdk
+          git -C external/aml-psdk checkout 95838a13efc10b9e20fba51ec11cb7f4c1611f88
+      - name: Test fixed-size physics solver
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            tests/solver_tests.cpp -o /tmp/ragdoll_solver_tests
+          /tmp/ragdoll_solver_tests
+      - name: Sanitizer checks
+        run: |
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/solver_tests.cpp -o /tmp/ragdoll_solver_tests_san
+          /tmp/ragdoll_solver_tests_san
+      - name: Build ARM64 AML plugin
+        run: |
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./jni/Android.mk \
+            NDK_APPLICATION_MK=./jni/Application.mk NDK_LIBS_OUT=./output
+      - name: Package mod and editable configuration
+        run: |
+          mkdir -p package/mods package/configs
+          cp output/arm64-v8a/libGTA4Ragdoll.so package/mods/
+          cp GTA4Ragdoll.ini package/configs/
+      - name: Upload install package
+        uses: actions/upload-artifact@v4
+        with:
+          name: GTA4Ragdoll-AML-ARM64
+          path: package/
+          if-no-files-found: error

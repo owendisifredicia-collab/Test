@@ -1,0 +1,6 @@
+include/
+external/
+obj/
+libs/
+output/
+package/

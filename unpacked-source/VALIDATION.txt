@@ -1,0 +1,22 @@
+GTA4 Ragdoll source revision validation
+
+PASS: strict host C++17 solver tests (-O2 -Wall -Wextra -Werror).
+PASS: host solver tests with AddressSanitizer and UndefinedBehaviorSanitizer.
+PASS: source-level review against the pinned AML-PSDK declarations for CWorld::ProcessLineOfSight and CColPoint contact accessors.
+PENDING: Android NDK r27d ARM64 build in GitHub Actions for this exact source revision.
+NOT VERIFIED: in-game GTA SA Android 2.10 behavior, collision-query stability/performance on device, all pedestrian model skeleton layouts, visual quality, and player/NPC handling.
+
+Implemented in this revision:
+- Per-bone inverse mass and collision radius profiles.
+- Mass-weighted distance constraints, joint bend-cone limits, and self-collision
+  between non-adjacent bone spheres.
+- Verlet integration with floor contacts, tangential friction, and low restitution.
+- Torque-derived angular impulse distributed from a torso impact point with distance falloff.
+- Swept world traces against buildings, vehicles, and objects; ped collision is deliberately excluded to avoid self-hits.
+- Reduced native root-force defaults and a timed animation recovery blend.
+- Active ragdolls continue simulating outside the activation radius until recovery;
+  the radius gates new impact activation, not an already-running fall.
+- Bounded solver work and fixed-size storage; no new third-party runtime dependency.
+
+This remains an Euphoria-inspired ragdoll approximation, not Rockstar's Euphoria engine. GTA SA still owns the pelvis/root and primary body collision; this source does not provide full active muscle/behavior control, a complete collision manifold, full capsule/mesh contacts, ped-to-ped limb contacts,
+or authored get-up behavior.
