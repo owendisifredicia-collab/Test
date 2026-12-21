@@ -1,4 +1,5 @@
 #include "../jni/ragdoll_solver.h"
+#include "../jni/ragdoll_anatomy.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,17 @@ static float BendAngle(const Vec3& a, const Vec3& b, const Vec3& c) {
     const Vec3 incoming = Normalize(Sub(b, a));
     const Vec3 outgoing = Normalize(Sub(c, b));
     return std::acos(Clamp(Dot(incoming, outgoing), -1.0f, 1.0f));
+}
+
+static void TestAnatomicalMassProfile() {
+    using namespace ragdoll_anatomy;
+    assert(kSegmentCount == 25);
+    assert(std::fabs(TotalArticulatedMassKg() - kNominalArticulatedMassKg) < 0.01f);
+    for (int i = 1; i < kSegmentCount; ++i)
+        assert(std::isfinite(kSegmentMassKg[i]) && kSegmentMassKg[i] > 0.0f);
+    assert(kSegmentMassKg[1] > kSegmentMassKg[6]); // trunk link outweighs head link
+    assert(std::fabs(kSegmentMassKg[8] - kSegmentMassKg[13]) < 0.001f); // symmetric arms
+    assert(std::fabs(kSegmentMassKg[17] - kSegmentMassKg[21]) < 0.001f); // symmetric thighs
 }
 
 static void TestWeightedBoneConstraintsAndFloor() {
@@ -169,6 +181,7 @@ static void TestInvalidInputs() {
 }
 
 int main() {
+    TestAnatomicalMassProfile();
     TestWeightedBoneConstraintsAndFloor();
     TestInverseMassDistribution();
     TestRootAnchorPreservesWorldFloor();
