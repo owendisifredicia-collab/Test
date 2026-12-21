@@ -22,6 +22,7 @@
 
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Constraints/MotorSettings.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
@@ -62,9 +63,23 @@ struct Config {
     int recoveryBlendMs = 1300;
     int fireReactionIntervalMs = 720;
     int collisionDebounceMs = 350;
-    float humanMassKg = 70.0f;
-    float maxBodyLinearVelocity = 18.0f;
+    bool retainBalance = true;
+    bool softJointLimits = true;
+    float humanMassKg = 110.0f;
+    float maxBodyLinearVelocity = 34.0f;
     float maxBodyAngularVelocity = 12.0f;
+    float airResistance = 0.8f;
+    float motorFrequencyHz = 11.5f;
+    float motorDamping = 0.9f;
+    float relaxedPostureStrength = 1.1f;
+    float spineTorque = 560.0f;
+    float limbTorque = 330.0f;
+    float neckTorque = 90.0f;
+    float passiveJointFriction = 0.85f;
+    float corpseLinearDrag = 2.0f;
+    float minimumGroundNormal = 0.48f;
+    float groundProbeStartHeight = 0.45f;
+    float groundProbeDepth = 0.65f;
     float activationRadius = 42.0f;
     float minDamage = 7.0f;
     float collisionDamageThreshold = 3.5f;
@@ -135,6 +150,8 @@ struct RagdollContext {
     bool pendingKick = false;
     bool recovering = false;
     bool waitForGetup = false;
+    bool rootDetached = false;
+    bool postureMotorsEnabled = false;
     uint32_t recoveryStartedAt = 0;
     uint32_t triggerStartedAt = 0;
     uint32_t lastFrame = UINT32_MAX;
@@ -220,9 +237,24 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 4000);
     else if (!std::strcmp(key, "FireReactionIntervalMs")) g_cfg.fireReactionIntervalMs = ReadInt(value, g_cfg.fireReactionIntervalMs, 300, 2000);
     else if (!std::strcmp(key, "CollisionDebounceMs")) g_cfg.collisionDebounceMs = ReadInt(value, g_cfg.collisionDebounceMs, 100, 1500);
-    else if (!std::strcmp(key, "HumanMassKg")) g_cfg.humanMassKg = ReadFloat(value, g_cfg.humanMassKg, 30.0f, 150.0f);
-    else if (!std::strcmp(key, "MaxBodyLinearVelocity")) g_cfg.maxBodyLinearVelocity = ReadFloat(value, g_cfg.maxBodyLinearVelocity, 3.0f, 40.0f);
+    else if (!std::strcmp(key, "RetainBalance")) g_cfg.retainBalance = ReadBool(value, g_cfg.retainBalance);
+    else if (!std::strcmp(key, "SoftJointLimits")) g_cfg.softJointLimits = ReadBool(value, g_cfg.softJointLimits);
+    else if (!std::strcmp(key, "HumanMassKg") || !std::strcmp(key, "TotalMassKilograms")) g_cfg.humanMassKg = ReadFloat(value, g_cfg.humanMassKg, 30.0f, 180.0f);
+    else if (!std::strcmp(key, "MaxBodyLinearVelocity") || !std::strcmp(key, "MaximumBodySpeed")) g_cfg.maxBodyLinearVelocity = ReadFloat(value, g_cfg.maxBodyLinearVelocity, 3.0f, 60.0f);
     else if (!std::strcmp(key, "MaxBodyAngularVelocity")) g_cfg.maxBodyAngularVelocity = ReadFloat(value, g_cfg.maxBodyAngularVelocity, 2.0f, 30.0f);
+    else if (!std::strcmp(key, "AirResistance")) g_cfg.airResistance = ReadFloat(value, g_cfg.airResistance, 0.0f, 8.0f);
+    else if (!std::strcmp(key, "MotorFrequencyHz")) g_cfg.motorFrequencyHz = ReadFloat(value, g_cfg.motorFrequencyHz, 1.0f, 30.0f);
+    else if (!std::strcmp(key, "MotorDamping")) g_cfg.motorDamping = ReadFloat(value, g_cfg.motorDamping, 0.1f, 2.0f);
+    else if (!std::strcmp(key, "RelaxedPostureStrength")) g_cfg.relaxedPostureStrength = ReadFloat(value, g_cfg.relaxedPostureStrength, 0.0f, 3.0f);
+    else if (!std::strcmp(key, "SpineTorque")) g_cfg.spineTorque = ReadFloat(value, g_cfg.spineTorque, 0.0f, 1500.0f);
+    else if (!std::strcmp(key, "LimbTorque")) g_cfg.limbTorque = ReadFloat(value, g_cfg.limbTorque, 0.0f, 1200.0f);
+    else if (!std::strcmp(key, "NeckTorque")) g_cfg.neckTorque = ReadFloat(value, g_cfg.neckTorque, 0.0f, 500.0f);
+    else if (!std::strcmp(key, "PassiveJointFriction")) g_cfg.passiveJointFriction = ReadFloat(value, g_cfg.passiveJointFriction, 0.0f, 15.0f);
+    else if (!std::strcmp(key, "JointViscousDamping")) g_cfg.jointViscousDamping = ReadFloat(value, g_cfg.jointViscousDamping, 0.0f, 8.0f);
+    else if (!std::strcmp(key, "CorpseLinearDrag")) g_cfg.corpseLinearDrag = ReadFloat(value, g_cfg.corpseLinearDrag, 0.0f, 8.0f);
+    else if (!std::strcmp(key, "MinimumStandableGroundNormal")) g_cfg.minimumGroundNormal = ReadFloat(value, g_cfg.minimumGroundNormal, 0.0f, 1.0f);
+    else if (!std::strcmp(key, "ProbeStartHeight")) g_cfg.groundProbeStartHeight = ReadFloat(value, g_cfg.groundProbeStartHeight, 0.1f, 2.0f);
+    else if (!std::strcmp(key, "GroundProbeDepth")) g_cfg.groundProbeDepth = ReadFloat(value, g_cfg.groundProbeDepth, 0.1f, 3.0f);
     else if (!std::strcmp(key, "ActivationRadius")) g_cfg.activationRadius = ReadFloat(value, g_cfg.activationRadius, 8.0f, 100.0f);
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
     else if (!std::strcmp(key, "CollisionDamageThreshold")) g_cfg.collisionDamageThreshold = ReadFloat(value, g_cfg.collisionDamageThreshold, 0.1f, 20.0f);
@@ -264,8 +296,8 @@ static const char* kDefaultIni =
 "RecoveryBlendMs = 1300\n"
 "FireReactionIntervalMs = 720\n"
 "CollisionDebounceMs = 350\n"
-"HumanMassKg = 70.0\n"
-"MaxBodyLinearVelocity = 18.0\n"
+"HumanMassKg = 110.0\n"
+"MaxBodyLinearVelocity = 34.0\n"
 "MaxBodyAngularVelocity = 12.0\n"
 "MinDamage = 7.0\n"
 "CollisionDamageThreshold = 3.5\n"
@@ -277,7 +309,31 @@ static const char* kDefaultIni =
 "ImpactStrength = 2.4\n"
 "UpwardImpulse = 0.15\n"
 "AngularImpulse = 0.55\n"
-"RootForceMultiplier = 0.0\n";
+"RootForceMultiplier = 0.0\n"
+"\n"
+"[ActiveBalance]\n"
+"RetainBalance = 1\n"
+"\n"
+"[ActiveMotion]\n"
+"AirResistance = 0.8\n"
+"MotorFrequencyHz = 11.5\n"
+"MotorDamping = 0.9\n"
+"SoftJointLimits = 1\n"
+"RelaxedPostureStrength = 1.1\n"
+"SpineTorque = 560.0\n"
+"LimbTorque = 330.0\n"
+"NeckTorque = 90.0\n"
+"JointViscousDamping = 0.85\n"
+"PassiveJointFriction = 0.85\n"
+"CorpseLinearDrag = 2.0\n"
+"MaximumBodySpeed = 34.0\n"
+"\n"
+"[Recovery]\n"
+"MinimumStandableGroundNormal = 0.48\n"
+"\n"
+"[GroundCollision]\n"
+"ProbeStartHeight = 0.45\n"
+"GroundProbeDepth = 0.65\n";
 
 static void LoadConfig() {
     char path[512];
@@ -456,6 +512,9 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         -offsetX * headingSin + offsetY * headingCos,
         positions[0].z - entityPosition.z
     };
+    context.rootDetached = !ped->IsAlive() ||
+        ped->m_ePedState == PEDSTATE_DIE || ped->m_ePedState == PEDSTATE_DEAD;
+    context.postureMotorsEnabled = false;
     context.lastCollisionTime = ped->m_nLastCollisionTime;
 
     // Build a true rigid-body ragdoll: each bone segment is a capsule (or
@@ -477,18 +536,19 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
 
     for (int i = 0; i < kBoneCount; ++i) {
         JPH::RagdollSettings::Part& part = settings->mParts[i];
-        part.mMotionType = i == 0 ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic;
+        part.mMotionType = (i == 0 && !context.rootDetached)
+            ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic;
         part.mObjectLayer = 0;
         part.mFriction = g_cfg.groundFriction;
         part.mRestitution = g_cfg.groundRestitution;
-        const float dampingLoss = 1.0f - g_cfg.damping;
-        part.mLinearDamping = 0.04f + dampingLoss * 2.0f;
-        part.mAngularDamping = 0.06f + dampingLoss * 3.0f;
+        const bool corpse = context.rootDetached;
+        part.mLinearDamping = corpse ? g_cfg.corpseLinearDrag : g_cfg.airResistance;
+        part.mAngularDamping = corpse ? g_cfg.corpseLinearDrag : g_cfg.jointViscousDamping;
         part.mMaxLinearVelocity = g_cfg.maxBodyLinearVelocity;
         part.mMaxAngularVelocity = g_cfg.maxBodyAngularVelocity;
-        part.mAllowSleeping = false;
+        part.mAllowSleeping = corpse;
         part.mMotionQuality = JPH::EMotionQuality::LinearCast;
-        if (i > 0) {
+        if (ragdoll_anatomy::kSegmentMassKg[i] > 0.0f) {
             part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
             part.mMassPropertiesOverride.mMass = ragdoll_anatomy::kSegmentMassKg[i] *
                 (g_cfg.humanMassKg / ragdoll_anatomy::kNominalArticulatedMassKg);
@@ -536,15 +596,24 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         joint->mTwistAxis2 = direction;
         joint->mPlaneAxis1 = planeAxis;
         joint->mPlaneAxis2 = planeAxis;
-        const float swingLimit = DegToRad(kMaxBendDegrees[i]);
+        const float limitScale = g_cfg.softJointLimits ? 1.08f : 1.0f;
+        const float swingLimit = DegToRad(kMaxBendDegrees[i]) * limitScale;
         joint->mNormalHalfConeAngle = swingLimit;
         joint->mPlaneHalfConeAngle = swingLimit;
-        const float twistLimit = DegToRad(kMaxTwistDegrees[i]);
+        const float twistLimit = DegToRad(kMaxTwistDegrees[i]) * limitScale;
         joint->mTwistMinAngle = -twistLimit;
         joint->mTwistMaxAngle = twistLimit;
-        // Passive friction only. Active pose motors were pulling every limb
-        // toward the initial standing pose after impact, fighting the fall.
-        joint->mMaxFrictionTorque = 0.25f + 0.75f * g_cfg.jointStiffness;
+        // Active posture motors are configured but only enabled while a living
+        // ped remains upright. Downed peds and corpses are fully passive.
+        const float torque = i <= 2 ? g_cfg.spineTorque :
+            (i <= 6 ? g_cfg.neckTorque : g_cfg.limbTorque);
+        joint->mSwingMotorSettings = JPH::MotorSettings(
+            g_cfg.motorFrequencyHz, g_cfg.motorDamping);
+        joint->mSwingMotorSettings.SetTorqueLimit(torque * g_cfg.relaxedPostureStrength);
+        joint->mTwistMotorSettings = JPH::MotorSettings(
+            g_cfg.motorFrequencyHz, g_cfg.motorDamping);
+        joint->mTwistMotorSettings.SetTorqueLimit(torque * g_cfg.relaxedPostureStrength);
+        joint->mMaxFrictionTorque = g_cfg.passiveJointFriction * g_cfg.jointStiffness;
         part.mToParent = joint;
     }
 
@@ -564,6 +633,23 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
 
     context.joltRagdoll = created;
     context.joltRagdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
+    JPH::BodyInterface& bodyInterface = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+    for (int i = 1; i < kBoneCount; ++i) {
+        const int constraintIndex = settings->GetConstraintIndexForBodyIndex(i);
+        if (constraintIndex < 0 ||
+            constraintIndex >= static_cast<int>(context.joltRagdoll->GetConstraintCount())) continue;
+        auto* constraint = static_cast<JPH::SwingTwistConstraint*>(
+            context.joltRagdoll->GetConstraint(constraintIndex));
+        if (!constraint) continue;
+        const int parent = kBones[i].parent;
+        const JPH::Quat parentRotation = bodyInterface.GetRotation(
+            context.joltRagdoll->GetBodyID(parent));
+        const JPH::Quat childRotation = bodyInterface.GetRotation(
+            context.joltRagdoll->GetBodyID(i));
+        constraint->SetTargetOrientationBS(parentRotation.Inversed() * childRotation);
+        constraint->SetSwingMotorState(JPH::EMotorState::Off);
+        constraint->SetTwistMotorState(JPH::EMotorState::Off);
+    }
     BuildHierarchyTree(hierarchy, context);
     context.clump = ped->m_pRwClump;
     context.hierarchy = hierarchy;
@@ -578,9 +664,9 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         }
         context.worldPositionValid[i] = true;
     }
-    ragdoll_diag::Write("Jolt anatomical rig ready: model=%d bones=%d joints=%d mass=%.1fkg; pelvis remains GTA-anchored",
+    ragdoll_diag::Write("Jolt grounding rig ready: model=%d bones=%d joints=%d mass=%.1fkg root=%s",
          context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()),
-         g_cfg.humanMassKg);
+         g_cfg.humanMassKg, context.rootDetached ? "dynamic" : "kinematic");
     return true;
 }
 static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float cosine, float sine) {
@@ -1050,12 +1136,33 @@ static void ApplyPendingJoltImpulse(RagdollContext& context) {
     context.pendingKick = false;
 }
 
+static void SetPostureMotors(RagdollContext& context, bool enabled) {
+    if (!context.joltRagdoll || context.postureMotorsEnabled == enabled) return;
+    const JPH::RagdollSettings* settings = context.joltRagdoll->GetRagdollSettings();
+    if (!settings) return;
+    for (int i = 1; i < kBoneCount; ++i) {
+        const int constraintIndex = settings->GetConstraintIndexForBodyIndex(i);
+        if (constraintIndex < 0 ||
+            constraintIndex >= static_cast<int>(context.joltRagdoll->GetConstraintCount())) continue;
+        auto* constraint = static_cast<JPH::SwingTwistConstraint*>(
+            context.joltRagdoll->GetConstraint(constraintIndex));
+        if (!constraint) continue;
+        const JPH::EMotorState state = enabled
+            ? JPH::EMotorState::Position : JPH::EMotorState::Off;
+        constraint->SetSwingMotorState(state);
+        constraint->SetTwistMotorState(state);
+    }
+    context.postureMotorsEnabled = enabled;
+    ragdoll_diag::Write("posture motors %s: model=%d",
+                        enabled ? "enabled" : "disabled", context.modelIndex);
+}
+
 static void SyncAllJoltRoots(float frameDt) {
     if (!(frameDt > 0.0f)) return;
     JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
     for (int i = 0; i < kMaxActivePeds; ++i) {
         RagdollContext& context = g_contexts[i];
-        if (!context.active || !context.ped || !context.joltRagdoll ||
+        if (!context.active || context.rootDetached || !context.ped || !context.joltRagdoll ||
             context.clump != context.ped->m_pRwClump ||
             context.modelIndex != context.ped->m_nModelIndex ||
             !context.hierarchy) continue;
@@ -1075,10 +1182,15 @@ static void SyncAllJoltRoots(float frameDt) {
     }
 }
 
-static void ResolveJoltWorldContacts(RagdollContext& context) {
+static void ResolveJoltWorldContacts(RagdollContext& context, float fixedStep) {
     if (!g_cfg.worldCollision || !context.joltRagdoll) return;
     JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
-    for (int i = 1; i < kBoneCount; ++i) {
+    const int firstBody = context.rootDetached ? 0 : 1;
+    CEntity*& previousIgnore = CWorld::pIgnoreEntity();
+    CEntity* savedIgnore = previousIgnore;
+    previousIgnore = context.ped;
+
+    for (int i = firstBody; i < kBoneCount; ++i) {
         const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(i);
         JPH::RVec3 positionJolt;
         JPH::Quat rotation;
@@ -1086,56 +1198,93 @@ static void ResolveJoltWorldContacts(RagdollContext& context) {
         ragdoll::Vec3 position = FromJoltPosition(positionJolt);
         const ragdoll::Vec3 start = context.worldPositionValid[i]
             ? context.previousBodyPosition[i] : position;
-        CVector lineStart(start.x, start.y, start.z);
-        CVector lineEnd(position.x, position.y, position.z);
-        CColPoint contact{};
-        CEntity* hitEntity = nullptr;
-        bool hit = false;
-        // Let body segments contact other live peds too, while excluding
-        // their own CPed collision model from the world trace.
-        CEntity*& previousIgnore = CWorld::pIgnoreEntity();
-        CEntity* savedIgnore = previousIgnore;
-        previousIgnore = context.ped;
+        const float radius = kCollisionRadii[i];
+        ragdoll::Vec3 bestNormal{0.0f, 0.0f, 1.0f};
+        float bestPenetration = 0.0f;
+
+        // First sweep the link center to catch walls and objects crossed between ticks.
         const ragdoll::Vec3 travel = ragdoll::Sub(position, start);
         if (ragdoll::Dot(travel, travel) >= 0.000025f) {
-            hit = CWorld::ProcessLineOfSight(lineStart, lineEnd, contact, hitEntity,
-                    true, true, true, true, false, false, false, false);
-        }
-        // A short vertical probe also maintains resting contact when the limb
-        // has nearly stopped and no longer sweeps through the surface.
-        if (!hit) {
-            CVector probeStart(position.x, position.y, position.z + kCollisionRadii[i]);
-            CVector probeEnd(position.x, position.y, position.z - kCollisionRadii[i]);
-            hit = CWorld::ProcessLineOfSight(probeStart, probeEnd, contact, hitEntity,
-                    true, true, true, true, false, false, false, false);
-        }
-        previousIgnore = savedIgnore;
-        if (hit) {
-            const ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
-            const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
-            const float signedDistance = ragdoll::Dot(ragdoll::Sub(position, surfacePoint), normal);
-            if (signedDistance < kCollisionRadii[i]) {
-                position = ragdoll::Add(position,
-                    ragdoll::Mul(normal, kCollisionRadii[i] - signedDistance));
-                bodies.SetPositionAndRotation(bodyID, ToJoltPosition(position), rotation,
-                                               JPH::EActivation::Activate);
+            CVector lineStart(start.x, start.y, start.z);
+            CVector lineEnd(position.x, position.y, position.z);
+            CColPoint contact{};
+            CEntity* hitEntity = nullptr;
+            if (CWorld::ProcessLineOfSight(lineStart, lineEnd, contact, hitEntity,
+                    true, true, true, true, false, false, false, false)) {
+                ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
+                const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
+                const float distance = ragdoll::Dot(ragdoll::Sub(position, surfacePoint), normal);
+                const float penetration = radius - distance;
+                if (penetration > bestPenetration) {
+                    bestPenetration = penetration;
+                    bestNormal = normal;
+                }
             }
+        }
+
+        // A capsule touches the floor at its ends, not necessarily at its midpoint.
+        // Probe the two spherical caps and center along the capsule's local Y axis.
+        const JPH::Vec3 joltAxis = rotation * JPH::Vec3::sAxisY();
+        const ragdoll::Vec3 axis = ragdoll::Normalize(FromJoltVector(joltAxis),
+                                                      {0.0f, 0.0f, 1.0f});
+        const float halfHeight = i == 0 ? 0.0f :
+            std::fmax(0.0f, context.boneLength[i] * 0.5f - radius);
+        constexpr float kSampleOffsets[3] = {-1.0f, 0.0f, 1.0f};
+        const int sampleCount = i == 0 ? 1 : 3;
+        for (int sample = 0; sample < sampleCount; ++sample) {
+            const float offset = sampleCount == 1 ? 0.0f :
+                kSampleOffsets[sample] * halfHeight;
+            const ragdoll::Vec3 samplePoint = ragdoll::Add(
+                position, ragdoll::Mul(axis, offset));
+            CVector probeStart(samplePoint.x, samplePoint.y,
+                               samplePoint.z + g_cfg.groundProbeStartHeight);
+            CVector probeEnd(samplePoint.x, samplePoint.y,
+                             samplePoint.z - radius - g_cfg.groundProbeDepth);
+            CColPoint contact{};
+            CEntity* hitEntity = nullptr;
+            if (!CWorld::ProcessLineOfSight(probeStart, probeEnd, contact, hitEntity,
+                    true, true, true, true, false, false, false, false)) continue;
+
+            const ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
+            // Vertical support probes should only accept walkable ground/surfaces.
+            if (normal.z < g_cfg.minimumGroundNormal) continue;
+            const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
+            const float signedDistance = ragdoll::Dot(
+                ragdoll::Sub(samplePoint, surfacePoint), normal);
+            const float penetration = radius - signedDistance;
+            if (penetration > bestPenetration) {
+                bestPenetration = penetration;
+                bestNormal = normal;
+            }
+        }
+
+        if (bestPenetration > 0.0f) {
+            position = ragdoll::Add(position,
+                ragdoll::Mul(bestNormal, bestPenetration));
+            bodies.SetPositionAndRotation(bodyID, ToJoltPosition(position), rotation,
+                                           JPH::EActivation::Activate);
 
             ragdoll::Vec3 velocity = FromJoltVector(bodies.GetLinearVelocity(bodyID));
-            const float normalSpeed = ragdoll::Dot(velocity, normal);
-            if (normalSpeed < 0.0f)
+            const float normalSpeed = ragdoll::Dot(velocity, bestNormal);
+            if (normalSpeed < 0.0f) {
                 velocity = ragdoll::Sub(velocity,
-                    ragdoll::Mul(normal, (1.0f + g_cfg.groundRestitution) * normalSpeed));
-            const ragdoll::Vec3 normalVelocity = ragdoll::Mul(normal,
-                ragdoll::Dot(velocity, normal));
+                    ragdoll::Mul(bestNormal,
+                        (1.0f + g_cfg.groundRestitution) * normalSpeed));
+            }
+            const ragdoll::Vec3 normalVelocity = ragdoll::Mul(bestNormal,
+                ragdoll::Dot(velocity, bestNormal));
             const ragdoll::Vec3 tangentVelocity = ragdoll::Sub(velocity, normalVelocity);
+            const float frictionStep = ragdoll::Clamp(
+                g_cfg.groundFriction * fixedStep * 2.0f, 0.0f, 0.95f);
             velocity = ragdoll::Sub(velocity,
-                ragdoll::Mul(tangentVelocity, g_cfg.groundFriction));
+                ragdoll::Mul(tangentVelocity, frictionStep));
             bodies.SetLinearVelocity(bodyID, ToJoltVector(velocity));
         }
+
         context.previousBodyPosition[i] = position;
         context.worldPositionValid[i] = true;
     }
+    previousIgnore = savedIgnore;
 }
 
 static void UpdateJoltWorldForFrame(float frameDt) {
@@ -1160,7 +1309,7 @@ static void UpdateJoltWorldForFrame(float frameDt) {
         for (int i = 0; i < kMaxActivePeds; ++i) {
             RagdollContext& context = g_contexts[i];
             if (context.active && context.joltRagdoll)
-                ResolveJoltWorldContacts(context);
+                ResolveJoltWorldContacts(context, fixedStep);
         }
         g_joltAccumulator -= fixedStep;
         ++steps;
@@ -1193,9 +1342,23 @@ static void UpdateRagdoll(CPed* ped) {
         context->pendingKick = true;
     }
 
-    // Stay fully physical for the entire prone/fall/death/fire state. Do not
-    // start recovery from a timer: GTA's GETUP state is the hand-off point.
+    // A corpse must not remain attached to the native upright CPed root.
+    // The root body was created with real mass properties so it can be detached safely.
+    if (!context->rootDetached && !ped->IsAlive()) {
+        JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+        bodies.SetMotionType(context->joltRagdoll->GetBodyID(0),
+                             JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
+        context->rootDetached = true;
+        SetPostureMotors(*context, false);
+        ragdoll_diag::Write("corpse root detached from CPed: model=%d", context->modelIndex);
+    }
+
+    // Living upright peds use low-level posture motors to resist collapse.
+    // Motors are disabled as soon as the ped becomes downed, or whenever dead.
     if (IsDownedPed(ped)) context->waitForGetup = true;
+    const bool retainBalance = g_cfg.retainBalance && !context->rootDetached &&
+        ped->IsAlive() && ped->bIsStanding && !IsDownedPed(ped) && !context->recovering;
+    SetPostureMotors(*context, retainBalance);
     if (!context->recovering && ped->IsAlive()) {
         const bool getupStarted = ped->m_ePedState == PEDSTATE_GETUP;
         const bool standingAgain = !context->waitForGetup && ped->bIsStanding &&
