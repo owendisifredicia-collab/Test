@@ -715,10 +715,15 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
     const bool vehicleHit = calculator->m_pInflictor && calculator->m_pInflictor->IsVehicle();
     const bool jumpedVehicle = calculator->m_bJumpedOutOfMovingCar;
     const bool killed = response.m_bKilled || response.m_bInstantKill;
+    const bool meleeHit = calculator->m_eWeaponUsed <= WEAPONTYPE_CANE ||
+                          calculator->m_eWeaponUsed == WEAPONTYPE_ANYMELEE;
     if (killed && !g_cfg.deathTrigger) return;
     if ((vehicleHit || jumpedVehicle) && !g_cfg.vehicleImpact) return;
     if (!killed && !vehicleHit && !jumpedVehicle && !g_cfg.damageTrigger) return;
-    if (!killed && !jumpedVehicle && (!std::isfinite(calculator->m_fRawDamage) || calculator->m_fRawDamage < g_cfg.minDamage)) return;
+    if (!killed && !jumpedVehicle && meleeHit &&
+        (!std::isfinite(calculator->m_fRawDamage) || calculator->m_fRawDamage < 0.5f)) return;
+    if (!killed && !jumpedVehicle && !meleeHit &&
+        (!std::isfinite(calculator->m_fRawDamage) || calculator->m_fRawDamage < g_cfg.minDamage)) return;
 
     const uint32_t now = CTimer::GetTimeMS();
     const ragdoll::Vec3 hitPoint = PedHitPoint(ped, calculator->m_eHitZone);
@@ -772,6 +777,16 @@ static void QueuePhysicalCollision(CPed* ped, RagdollContext*& context, uint32_t
     if (static_cast<uint32_t>(now - stamp) > 120u) return;
 
     CEntity* source = ped->m_pDamageEntity;
+    if (!source || (!source->IsPed() && !source->IsVehicle())) {
+        const int collidedCount = ped->m_nNumEntitiesCollided > 6 ? 6 : ped->m_nNumEntitiesCollided;
+        for (int i = 0; i < collidedCount; ++i) {
+            CEntity* candidate = ped->m_apCollidedEntities[i];
+            if (candidate && (candidate->IsPed() || candidate->IsVehicle())) {
+                source = candidate;
+                break;
+            }
+        }
+    }
     if (!source || (!source->IsPed() && !source->IsVehicle())) return;
     const float intensity = ped->m_fDamageIntensity;
     if (!std::isfinite(intensity) || intensity < g_cfg.collisionDamageThreshold) return;
@@ -1019,10 +1034,15 @@ static void ResolveJoltWorldContacts(RagdollContext& context) {
         CColPoint contact{};
         CEntity* hitEntity = nullptr;
         bool hit = false;
+        // Let body segments contact other live peds too, while excluding
+        // their own CPed collision model from the world trace.
+        CEntity*& previousIgnore = CWorld::pIgnoreEntity();
+        CEntity* savedIgnore = previousIgnore;
+        previousIgnore = context.ped;
         const ragdoll::Vec3 travel = ragdoll::Sub(position, start);
         if (ragdoll::Dot(travel, travel) >= 0.000025f) {
             hit = CWorld::ProcessLineOfSight(lineStart, lineEnd, contact, hitEntity,
-                    true, true, false, true, false, false, false, false);
+                    true, true, true, true, false, false, false, false);
         }
         // A short vertical probe also maintains resting contact when the limb
         // has nearly stopped and no longer sweeps through the surface.
@@ -1030,8 +1050,9 @@ static void ResolveJoltWorldContacts(RagdollContext& context) {
             CVector probeStart(position.x, position.y, position.z + kCollisionRadii[i]);
             CVector probeEnd(position.x, position.y, position.z - kCollisionRadii[i]);
             hit = CWorld::ProcessLineOfSight(probeStart, probeEnd, contact, hitEntity,
-                    true, true, false, true, false, false, false, false);
+                    true, true, true, true, false, false, false, false);
         }
+        previousIgnore = savedIgnore;
         if (hit) {
             const ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
             const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
