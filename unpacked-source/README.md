@@ -6,7 +6,7 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 
 - 25-bone stock pedestrian subset with per-bone inverse mass, collision radius, and joint bend limits.
 - Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: pelvis anchor plus capsule-shaped limb/spine segments.
-- Adjacent segments connect through 3D swing-twist constraints with position/velocity motors and anatomical swing/twist limits. Motor torque and solver iteration counts are configurable.
+- Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits and low passive angular friction. No pose motor pulls limbs back toward the standing bind pose after impact.
 - Impacts apply linear impulses and off-centre angular impulses with distance falloff. Muscle motors relax briefly after impact, then re-engage to stabilize the articulated body. GTA's native ped root still receives a smaller bounded force.
 - Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept/vertical PSDK line-of-sight probes, followed by friction/restitution response; this is not a full Jolt mesh-contact manifold.
 - Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
@@ -34,13 +34,12 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Performance | `ActivationRadius` | `42.0` | Maximum distance from player, in game units |
 | Performance | `UpdateIntervalMs` | `20` | Physics tick (16–66 ms) |
 | Performance | `SolverIterations` | `12` | Jolt velocity solver steps per tick (2–16); position steps are derived from this |
-| Physics | `DurationMs` | `3000` | Full ragdoll override duration |
-| Physics | `RecoveryBlendMs` | `750` | Blend duration back to vanilla animation (0 disables blending) |
-| Physics | `ImpactMotorRelaxMs` | `320` | Time joint motors relax after a hit (0 keeps them active) |
+| Physics | `DurationMs` | `4500` | Full ragdoll override duration |
+| Physics | `RecoveryBlendMs` | `1300` | Smooth eased blend back to vanilla fall/get-up animation (0 disables blending) |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
 | Physics | `Damping` | `0.965` | Maps to linear/angular damping of Jolt rigid bodies |
-| Physics | `JointStiffness` | `0.82` | Scales active swing/twist motor frequency and torque |
+| Physics | `JointStiffness` | `0.65` | Scales passive joint friction; active pose motors remain disabled |
 | Physics | `GroundFriction` | `0.68` | Tangential velocity removed at the floor |
 | Physics | `GroundRestitution` | `0.06` | Small vertical bounce at floor contact |
 | Physics | `ImpactStrength` | `3.8` | Articulated-body impact velocity scale |
