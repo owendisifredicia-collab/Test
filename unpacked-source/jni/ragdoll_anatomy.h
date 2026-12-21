@@ -4,7 +4,7 @@ namespace ragdoll_anatomy {
 
 // Approximate adult human segment masses in kilograms, mapped to the 25-link
 // GTA SA HAnim subset. Index 0 is the kinematic pelvis anchor owned by GTA SA.
-// The remaining links sum to 69.8 kg; runtime scaling supports different body
+// All links including pelvis sum to 80.0 kg; runtime scaling supports different body
 // mass presets without changing the anatomical proportions.
 constexpr int kSegmentCount = 25;
 constexpr float kNominalArticulatedMassKg = 80.0f;
@@ -23,8 +23,8 @@ constexpr float TotalArticulatedMassKg() {
     return total;
 }
 
-static_assert(TotalArticulatedMassKg() > 69.79f &&
-              TotalArticulatedMassKg() < 69.81f,
+static_assert(TotalArticulatedMassKg() > 79.99f &&
+              TotalArticulatedMassKg() < 80.01f,
               "human segment masses must total approximately 80.0 kg");
 
 } // namespace ragdoll_anatomy
