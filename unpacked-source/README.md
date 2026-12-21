@@ -5,11 +5,11 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 ## Physics model
 
 - 25-bone stock pedestrian subset with per-bone inverse mass, collision radius, and joint bend limits.
-- Verlet integration at a bounded fixed timestep, with gravity and velocity damping.
-- Mass-weighted bone-length constraints and bend-cone limits for the spine, arms, elbows, hips, knees, ankles, and feet.
-- Impacts are applied across the articulated body with distance falloff and a torque-derived angular component. GTA's native ped root still receives a smaller bounded force so the entire ped can translate and use the game's own main collision handling.
-- Per-bone floor contact uses collision radii, friction, and low restitution. Non-adjacent bone spheres also resolve self-penetration with inverse-mass weighting. Swept PSDK line-of-sight contacts resolve selected moving limbs against buildings, vehicles, and objects. A recovery blend fades the skeletal override back to the game's current animated pose instead of cutting off instantly.
-- Fixed-size arrays and capped active peds/solver passes keep per-frame work bounded.
+- Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: pelvis anchor plus capsule-shaped limb/spine segments.
+- Adjacent segments connect through 3D swing-twist constraints with position/velocity motors and anatomical swing/twist limits. Motor torque and solver iteration counts are configurable.
+- Impacts apply linear impulses and off-centre angular impulses with distance falloff. Muscle motors relax briefly after impact, then re-engage to stabilize the articulated body. GTA's native ped root still receives a smaller bounded force.
+- Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept/vertical PSDK line-of-sight probes, followed by friction/restitution response; this is not a full Jolt mesh-contact manifold.
+- Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
 
 ## Important limitation
 
@@ -33,18 +33,19 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Performance | `MaxActivePeds` | `4` | Simultaneous ragdolls (1–8) |
 | Performance | `ActivationRadius` | `42.0` | Maximum distance from player, in game units |
 | Performance | `UpdateIntervalMs` | `20` | Physics tick (16–66 ms) |
-| Performance | `SolverIterations` | `12` | Constraint passes per tick (2–16) |
+| Performance | `SolverIterations` | `12` | Jolt velocity solver steps per tick (2–16); position steps are derived from this |
 | Physics | `DurationMs` | `3000` | Full ragdoll override duration |
 | Physics | `RecoveryBlendMs` | `750` | Blend duration back to vanilla animation (0 disables blending) |
+| Physics | `ImpactMotorRelaxMs` | `320` | Time joint motors relax after a hit (0 keeps them active) |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
-| Physics | `Damping` | `0.965` | Verlet velocity retention |
-| Physics | `JointStiffness` | `0.82` | Bone-length and bend constraint stiffness |
+| Physics | `Damping` | `0.965` | Maps to linear/angular damping of Jolt rigid bodies |
+| Physics | `JointStiffness` | `0.82` | Scales active swing/twist motor frequency and torque |
 | Physics | `GroundFriction` | `0.68` | Tangential velocity removed at the floor |
 | Physics | `GroundRestitution` | `0.06` | Small vertical bounce at floor contact |
 | Physics | `ImpactStrength` | `3.8` | Articulated-body impact velocity scale |
 | Physics | `UpwardImpulse` | `0.6` | Additional vertical impact component |
-| Physics | `AngularImpulse` | `1.65` | Torque-derived rotation from the impact point |
+| Physics | `AngularImpulse` | `1.65` | Scales off-centre angular impulse delivered at the impact point |
 | Physics | `RootForceMultiplier` | `0.10` | Scales force sent to GTA's native ped root controller (0 disables it) |
 
 All numeric settings are clamped when loaded. The default impact/root values are lower than the previous build to reduce the overly light, over-launched response. They still require in-game tuning for the exact device, ped model, and damage source.
@@ -64,4 +65,4 @@ The shared library is `output/arm64-v8a/libGTA4Ragdoll.so`.
 
 ## Test status
 
-Host solver tests cover mass-weighted constraints, root anchoring, bend limits, floor contacts, long-run stability, angular impact, and invalid inputs. These do not prove correct skeleton mapping or realistic motion in the game. A successful GitHub NDK build verifies compilation and packaging only; actual GTA SA Android 2.10 gameplay, performance, ped-model compatibility, and visual quality must still be tested in-game.
+Host tests still cover the legacy math/constraint helpers; the Android NDK workflow additionally compiles the pinned Jolt 5.7.0 static library and links the AML ARM64 plugin. A successful build verifies compilation and packaging only. Actual GTA SA Android 2.10 gameplay, performance, ped-model compatibility, collision stability, and visual quality must still be tested in-game.

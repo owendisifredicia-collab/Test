@@ -56,6 +56,7 @@ struct Config {
     int solverIterations = 12;
     int durationMs = 3000;
     int recoveryBlendMs = 750;
+    int impactMotorRelaxMs = 320;
     float activationRadius = 42.0f;
     float minDamage = 7.0f;
     float gravity = 9.81f;
@@ -137,6 +138,13 @@ struct RagdollContext {
     ragdoll::Vec3 previousBodyPosition[kBoneCount]{};
     bool worldPositionValid[kBoneCount]{};
     JPH::Ref<JPH::Ragdoll> joltRagdoll{};
+
+    ~RagdollContext() {
+        if (joltRagdoll != nullptr) {
+            joltRagdoll->RemoveFromPhysicsSystem();
+            joltRagdoll = nullptr;
+        }
+    }
 };
 
 RagdollContext g_contexts[kMaxActivePeds];
@@ -192,6 +200,7 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "SolverIterations")) g_cfg.solverIterations = ReadInt(value, g_cfg.solverIterations, 2, 16);
     else if (!std::strcmp(key, "DurationMs")) g_cfg.durationMs = ReadInt(value, g_cfg.durationMs, 500, 10000);
     else if (!std::strcmp(key, "RecoveryBlendMs")) g_cfg.recoveryBlendMs = ReadInt(value, g_cfg.recoveryBlendMs, 0, 3000);
+    else if (!std::strcmp(key, "ImpactMotorRelaxMs")) g_cfg.impactMotorRelaxMs = ReadInt(value, g_cfg.impactMotorRelaxMs, 0, 3000);
     else if (!std::strcmp(key, "ActivationRadius")) g_cfg.activationRadius = ReadFloat(value, g_cfg.activationRadius, 8.0f, 100.0f);
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
     else if (!std::strcmp(key, "Gravity")) g_cfg.gravity = ReadFloat(value, g_cfg.gravity, 0.0f, 30.0f);
@@ -228,6 +237,7 @@ static const char* kDefaultIni =
 "[Physics]\n"
 "DurationMs = 3000\n"
 "RecoveryBlendMs = 750\n"
+"ImpactMotorRelaxMs = 320\n"
 "MinDamage = 7.0\n"
 "Gravity = 9.81\n"
 "Damping = 0.965\n"
@@ -419,8 +429,9 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         part.mObjectLayer = 0;
         part.mFriction = g_cfg.groundFriction;
         part.mRestitution = g_cfg.groundRestitution;
-        part.mLinearDamping = 0.08f;
-        part.mAngularDamping = 0.12f;
+        const float dampingLoss = 1.0f - g_cfg.damping;
+        part.mLinearDamping = 0.04f + dampingLoss * 2.0f;
+        part.mAngularDamping = 0.06f + dampingLoss * 3.0f;
         part.mMaxAngularVelocity = 20.0f;
         part.mAllowSleeping = false;
         part.mMotionQuality = JPH::EMotionQuality::LinearCast;
@@ -469,8 +480,11 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         joint->mTwistMinAngle = -DegToRad(45.0f);
         joint->mTwistMaxAngle = DegToRad(45.0f);
         joint->mMaxFrictionTorque = 5.0f;
-        joint->mSwingMotorSettings = JPH::MotorSettings(2.2f, 0.85f, 0.0f, 55.0f);
-        joint->mTwistMotorSettings = JPH::MotorSettings(2.0f, 0.90f, 0.0f, 35.0f);
+        const float motorStiffness = g_cfg.jointStiffness;
+        joint->mSwingMotorSettings = JPH::MotorSettings(
+            0.5f + 2.2f * motorStiffness, 0.85f, 0.0f, 55.0f * motorStiffness);
+        joint->mTwistMotorSettings = JPH::MotorSettings(
+            0.5f + 2.0f * motorStiffness, 0.90f, 0.0f, 35.0f * motorStiffness);
         part.mToParent = joint;
     }
 
@@ -732,9 +746,18 @@ static void ApplyPendingJoltImpulse(RagdollContext& context) {
         const float falloff = 1.0f / (1.0f + distance * 0.55f);
         JPH::Vec3 impulse = direction * (context.pendingStrength * 0.24f * falloff);
         impulse += JPH::Vec3(0.0f, 0.0f, context.pendingLift * 0.18f * falloff);
+        JPH::RVec3 bodyPositionJolt;
+        JPH::Quat bodyRotation;
+        bodies.GetPositionAndRotation(bodyID, bodyPositionJolt, bodyRotation);
+        const JPH::Vec3 lever(
+            static_cast<float>(impactPoint.GetX() - bodyPositionJolt.GetX()),
+            static_cast<float>(impactPoint.GetY() - bodyPositionJolt.GetY()),
+            static_cast<float>(impactPoint.GetZ() - bodyPositionJolt.GetZ()));
         bodies.AddImpulse(bodyID, impulse, impactPoint);
+        bodies.AddAngularImpulse(bodyID, lever.Cross(impulse) * g_cfg.angularImpulse);
     }
-    context.motorRelaxUntil = CTimer::GetTimeMS() + 320u;
+    context.motorRelaxUntil = CTimer::GetTimeMS() +
+        static_cast<uint32_t>(g_cfg.impactMotorRelaxMs);
     SetJointMotors(context, false);
     context.pendingKick = false;
 }
@@ -915,6 +938,7 @@ ON_MOD_LOAD() {
         LOGW("Jolt physics initialization failed; ragdoll hooks were not installed");
         return;
     }
+    gta4jolt::GetWorld().SetSolverIterations(g_cfg.solverIterations);
 
     // Render-before runs after the game's pose update and immediately before skinning/draw.
     // Writing here prevents the same frame's animation update from overwriting the ragdoll pose.

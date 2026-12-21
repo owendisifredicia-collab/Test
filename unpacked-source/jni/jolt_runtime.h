@@ -58,8 +58,8 @@ public:
         // its default allocator and type registry have been installed.
         JPH::RegisterDefaultAllocator();
         JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
         JPH::Trace = &gta4jolt::Trace;
+        JPH::RegisterTypes();
 
         m_tempAllocator = new JPH::TempAllocatorImpl(4 * 1024 * 1024);
         m_jobSystem = new JPH::JobSystemThreadPool(1024, 128, 0);
@@ -81,6 +81,15 @@ public:
     void SetGravity(float gravityZ) {
         if (m_initialized)
             m_system.SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
+    }
+
+    void SetSolverIterations(int iterations) {
+        if (!m_initialized) return;
+        const int clamped = iterations < 2 ? 2 : (iterations > 16 ? 16 : iterations);
+        JPH::PhysicsSettings settings = m_system.GetPhysicsSettings();
+        settings.mNumVelocitySteps = static_cast<JPH::uint>(clamped);
+        settings.mNumPositionSteps = static_cast<JPH::uint>(clamped < 6 ? 2 : clamped / 3);
+        m_system.SetPhysicsSettings(settings);
     }
 
     bool Step(float dt) {
@@ -105,8 +114,10 @@ private:
 };
 
 inline World &GetWorld() {
-    static World world;
-    return world;
+    // Intentionally process-lifetime: ragdoll refs in global contexts are
+    // destroyed during module teardown and still need a live PhysicsSystem.
+    static World *world = new World();
+    return *world;
 }
 
 } // namespace gta4jolt
