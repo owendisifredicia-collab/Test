@@ -19,6 +19,7 @@ static void TestAnatomicalMassProfile() {
     using namespace ragdoll_anatomy;
     assert(kSegmentCount == 25);
     assert(std::fabs(TotalArticulatedMassKg() - kNominalArticulatedMassKg) < 0.01f);
+    assert(kSegmentMassKg[0] > 0.0f); // pelvis is dynamic for corpses
     for (int i = 1; i < kSegmentCount; ++i)
         assert(std::isfinite(kSegmentMassKg[i]) && kSegmentMassKg[i] > 0.0f);
     assert(kSegmentMassKg[1] > kSegmentMassKg[6]); // trunk link outweighs head link
