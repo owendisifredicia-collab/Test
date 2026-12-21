@@ -5,7 +5,7 @@ on:
     paths: [GTA4Ragdoll_source_revision.zip, GTA4Ragdoll_source.parts/**, .github/workflows/build-ragdoll-zip.yml]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,6 +19,17 @@ jobs:
           mkdir -p /tmp/ragdoll
           cat GTA4Ragdoll_source.parts/00 GTA4Ragdoll_source.parts/01 GTA4Ragdoll_source.parts/02 GTA4Ragdoll_source.parts/03a GTA4Ragdoll_source.parts/03b GTA4Ragdoll_source.parts/04 | base64 -d > /tmp/ragdoll-source.tar.xz
           tar -xJf /tmp/ragdoll-source.tar.xz -C /tmp/ragdoll
+      - name: Publish unpacked source for audit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c gta4-ragdoll-source-audit
+          mkdir -p unpacked-source
+          cp -R /tmp/ragdoll/GTA4Ragdoll/. unpacked-source/
+          rm -rf unpacked-source/.git
+          git add unpacked-source
+          git commit -m "Expose unpacked ragdoll source for Jolt integration audit"
+          git push origin gta4-ragdoll-source-audit
       - name: Get dependencies
         working-directory: /tmp/ragdoll/GTA4Ragdoll
         run: |
