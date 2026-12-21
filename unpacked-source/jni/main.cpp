@@ -16,6 +16,12 @@
 #include <aml-psdk/renderware/RpSkin.h>
 
 #include "ragdoll_solver.h"
+#include "jolt_runtime.h"
+
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -118,7 +124,7 @@ struct RagdollContext {
     uint32_t recoveryStartedAt = 0;
     uint32_t pendingSince = 0;
     uint32_t lastFrame = UINT32_MAX;
-    float accumulator = 0.0f;
+    uint32_t motorRelaxUntil = 0;
     ragdoll::Vec3 pendingDirection{0.0f, 0.0f, 1.0f};
     ragdoll::Vec3 pendingPoint{};
     float pendingStrength = 0.0f;
@@ -127,11 +133,18 @@ struct RagdollContext {
     int hAnimParent[kMaxHAnimNodes]{};
     int hAnimSubtreeEnd[kMaxHAnimNodes]{};
     int hAnimCount = 0;
-    ragdoll::Solver solver{};
+    float boneLength[kBoneCount]{};
+    ragdoll::Vec3 previousBodyPosition[kBoneCount]{};
+    bool worldPositionValid[kBoneCount]{};
+    JPH::Ref<JPH::Ragdoll> joltRagdoll{};
 };
 
 RagdollContext g_contexts[kMaxActivePeds];
 bool g_loggedUnsupportedHierarchy = false;
+bool g_loggedJoltStepError = false;
+uint32_t g_lastJoltFrame = UINT32_MAX;
+uint32_t g_nextRagdollGroup = 1;
+float g_joltAccumulator = 0.0f;
 
 static char* Trim(char* text) {
     if (!text) return text;
@@ -347,56 +360,160 @@ static void BuildHierarchyTree(RpHAnimHierarchy* hierarchy, RagdollContext& cont
     }
 }
 
+static JPH::Vec3 ToJoltVector(ragdoll::Vec3 v) {
+    return JPH::Vec3(v.x, v.y, v.z);
+}
+
+static ragdoll::Vec3 FromJoltVector(const JPH::Vec3& v) {
+    return {v.GetX(), v.GetY(), v.GetZ()};
+}
+
+static ragdoll::Vec3 FromJoltPosition(const JPH::RVec3& v) {
+    return {static_cast<float>(v.GetX()), static_cast<float>(v.GetY()), static_cast<float>(v.GetZ())};
+}
+
+static JPH::RVec3 ToJoltPosition(ragdoll::Vec3 v) {
+    return JPH::RVec3(v.x, v.y, v.z);
+}
+
+static JPH::Quat GetRootRotation(const RwMatrix& matrix) {
+    const float yaw = std::atan2(matrix.at.x, matrix.at.y);
+    return JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), yaw);
+}
+
 static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     RpAtomic* atomic = nullptr;
     RpHAnimHierarchy* hierarchy = nullptr;
     if (!FindSkeleton(ped, atomic, hierarchy)) return false;
     RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!matrices) return false;
-
-    for (int i = 0; i < kBoneCount; ++i) context.boneIndex[i] = FindBoneTag(hierarchy, kBones[i].tag);
-    if (context.boneIndex[0] < 0) return false;
+    if (!gta4jolt::GetWorld().IsInitialized()) return false;
 
     ragdoll::Vec3 positions[kBoneCount]{};
     bool present[kBoneCount]{};
-    int parents[kBoneCount]{};
     float floorZ = 1.0e9f;
-    bool haveFoot = false;
     for (int i = 0; i < kBoneCount; ++i) {
-        parents[i] = kBones[i].parent;
+        context.boneIndex[i] = FindBoneTag(hierarchy, kBones[i].tag);
         const int matrixIndex = context.boneIndex[i];
-        if (matrixIndex < 0 || matrixIndex >= hierarchy->numNodes) continue;
+        if (matrixIndex < 0 || matrixIndex >= hierarchy->numNodes) return false;
         positions[i] = ToVec(matrices[matrixIndex].pos);
         present[i] = ragdoll::Finite(positions[i]);
-        if ((i == 20 || i == 24) && present[i]) {
-            if (positions[i].z < floorZ) floorZ = positions[i].z;
-            haveFoot = true;
-        }
+        if (!present[i]) return false;
+        if ((i == 20 || i == 24) && positions[i].z < floorZ)
+            floorZ = positions[i].z;
     }
-    if (!haveFoot) {
-        const int ankleIndices[2] = {19, 23};
-        for (int n = 0; n < 2; ++n) {
-            const int idx = ankleIndices[n];
-            if (present[idx] && positions[idx].z < floorZ) floorZ = positions[idx].z;
-        }
-        if (floorZ == 1.0e9f) return false;
+    if (floorZ == 1.0e9f) return false;
+
+    // Build a true rigid-body ragdoll: each bone segment is a capsule (or
+    // pelvis sphere), connected by a 3D swing/twist joint with motor control.
+    JPH::Ref<JPH::Skeleton> skeleton = new JPH::Skeleton();
+    if (!skeleton) return false;
+    for (int i = 0; i < kBoneCount; ++i) {
+        char jointName[24];
+        std::snprintf(jointName, sizeof(jointName), "SA_Bone_%02d", i);
+        skeleton->AddJoint(jointName, kBones[i].parent);
     }
-    floorZ -= 0.025f;
-    float bendLimits[kBoneCount]{};
-    for (int i = 0; i < kBoneCount; ++i) bendLimits[i] = DegToRad(kMaxBendDegrees[i]);
-    if (!ragdoll::Initialize(context.solver, positions, present, parents, kBoneCount, 0, floorZ,
-                             kInverseMasses, kCollisionRadii, bendLimits)) return false;
+    skeleton->CalculateParentJointIndices();
+
+    JPH::Ref<JPH::RagdollSettings> settings = new JPH::RagdollSettings();
+    if (!settings) return false;
+    settings->mSkeleton = skeleton;
+    settings->mParts.resize(kBoneCount);
+
+    for (int i = 0; i < kBoneCount; ++i) {
+        JPH::RagdollSettings::Part& part = settings->mParts[i];
+        part.mMotionType = i == 0 ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic;
+        part.mObjectLayer = 0;
+        part.mFriction = g_cfg.groundFriction;
+        part.mRestitution = g_cfg.groundRestitution;
+        part.mLinearDamping = 0.08f;
+        part.mAngularDamping = 0.12f;
+        part.mMaxAngularVelocity = 20.0f;
+        part.mAllowSleeping = false;
+        part.mMotionQuality = JPH::EMotionQuality::LinearCast;
+
+        if (i == 0) {
+            part.SetShape(new JPH::SphereShape(kCollisionRadii[0]));
+            part.mPosition = ToJoltPosition(positions[0]);
+            part.mRotation = GetRootRotation(matrices[context.boneIndex[0]]);
+            context.boneLength[0] = 0.0f;
+            continue;
+        }
+
+        const int parent = kBones[i].parent;
+        if (parent < 0 || !present[parent]) return false;
+        const ragdoll::Vec3 segment = ragdoll::Sub(positions[i], positions[parent]);
+        const float length = ragdoll::Length(segment);
+        if (!std::isfinite(length) || length < 0.015f) return false;
+        context.boneLength[i] = length;
+
+        float radius = kCollisionRadii[i];
+        if (radius > length * 0.30f) radius = length * 0.30f;
+        const float halfHeight = length * 0.5f - radius;
+        if (halfHeight > 0.005f)
+            part.SetShape(new JPH::CapsuleShape(halfHeight, radius));
+        else
+            part.SetShape(new JPH::SphereShape(radius));
+
+        const ragdoll::Vec3 midpoint = ragdoll::Mul(ragdoll::Add(positions[parent], positions[i]), 0.5f);
+        const JPH::Vec3 direction = ToJoltVector(segment).Normalized();
+        part.mPosition = ToJoltPosition(midpoint);
+        part.mRotation = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), direction);
+
+        JPH::Ref<JPH::SwingTwistConstraintSettings> joint = new JPH::SwingTwistConstraintSettings();
+        if (!joint) return false;
+        joint->mSpace = JPH::EConstraintSpace::WorldSpace;
+        joint->mPosition1 = ToJoltPosition(positions[parent]);
+        joint->mPosition2 = ToJoltPosition(positions[parent]);
+        const JPH::Vec3 planeAxis = direction.GetNormalizedPerpendicular();
+        joint->mTwistAxis1 = direction;
+        joint->mTwistAxis2 = direction;
+        joint->mPlaneAxis1 = planeAxis;
+        joint->mPlaneAxis2 = planeAxis;
+        const float swingLimit = DegToRad(kMaxBendDegrees[i]);
+        joint->mNormalHalfConeAngle = swingLimit;
+        joint->mPlaneHalfConeAngle = swingLimit;
+        joint->mTwistMinAngle = -DegToRad(45.0f);
+        joint->mTwistMaxAngle = DegToRad(45.0f);
+        joint->mMaxFrictionTorque = 5.0f;
+        joint->mSwingMotorSettings = JPH::MotorSettings(2.2f, 0.85f, 0.0f, 55.0f);
+        joint->mTwistMotorSettings = JPH::MotorSettings(2.0f, 0.90f, 0.0f, 35.0f);
+        part.mToParent = joint;
+    }
+
+    settings->Stabilize();
+    settings->CalculateConstraintPriorities();
+    settings->DisableParentChildCollisions();
+
+    const JPH::CollisionGroup::GroupID groupID =
+        static_cast<JPH::CollisionGroup::GroupID>(g_nextRagdollGroup++);
+    if (g_nextRagdollGroup == 0) g_nextRagdollGroup = 1;
+    JPH::Ragdoll* created = settings->CreateRagdoll(
+        groupID, 0, &gta4jolt::GetWorld().GetSystem());
+    if (!created) return false;
+
+    context.joltRagdoll = created;
+    context.joltRagdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
+    for (int i = 0; i < context.joltRagdoll->GetConstraintCount(); ++i) {
+        auto* joint = static_cast<JPH::SwingTwistConstraint*>(context.joltRagdoll->GetConstraint(i));
+        joint->SetTargetOrientationCS(JPH::Quat::sIdentity());
+        joint->SetSwingMotorState(JPH::EMotorState::PositionAndVelocity);
+        joint->SetTwistMotorState(JPH::EMotorState::PositionAndVelocity);
+    }
 
     BuildHierarchyTree(hierarchy, context);
     context.clump = ped->m_pRwClump;
     context.hierarchy = hierarchy;
     context.modelIndex = ped->m_nModelIndex;
-    LOGI("ragdoll skeleton ready: model=%d nodes=%d", context.modelIndex, context.hAnimCount);
-    context.accumulator = 0.0f;
-    context.lastFrame = UINT32_MAX;
+    context.motorRelaxUntil = 0;
+    for (int i = 0; i < kBoneCount; ++i) {
+        context.previousBodyPosition[i] = positions[i];
+        context.worldPositionValid[i] = true;
+    }
+    LOGI("Jolt articulated rig ready: model=%d bones=%d joints=%d",
+         context.modelIndex, kBoneCount, context.joltRagdoll->GetConstraintCount());
     return true;
 }
-
 static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float cosine, float sine) {
     return ragdoll::Add(ragdoll::Add(ragdoll::Mul(value, cosine), ragdoll::Mul(Cross(axis, value), sine)),
                         ragdoll::Mul(axis, ragdoll::Dot(axis, value) * (1.0f - cosine)));
@@ -464,6 +581,14 @@ static RagdollContext* FindContext(CPed* ped) {
     return nullptr;
 }
 
+static void ReleaseContext(RagdollContext& context) {
+    if (context.joltRagdoll != nullptr) {
+        context.joltRagdoll->RemoveFromPhysicsSystem();
+        context.joltRagdoll = nullptr;
+    }
+    context = RagdollContext{};
+}
+
 static RagdollContext* AllocateContext(CPed* ped) {
     if (RagdollContext* existing = FindContext(ped)) return existing;
     const uint32_t now = CTimer::GetTimeMS();
@@ -471,8 +596,10 @@ static RagdollContext* AllocateContext(CPed* ped) {
     RagdollContext* freeSlot = nullptr;
     for (int i = 0; i < kMaxActivePeds; ++i) {
         RagdollContext& context = g_contexts[i];
-        if (context.ped && !context.active && !context.pending) context = RagdollContext{};
-        if (context.ped && static_cast<int32_t>(now - context.expiresAt) >= 0) context = RagdollContext{};
+        if (context.ped && !context.active && !context.pending)
+            ReleaseContext(context);
+        if (context.ped && static_cast<int32_t>(now - context.expiresAt) >= 0)
+            ReleaseContext(context);
         if (context.active || context.pending) ++activeCount;
         if (!context.ped && !freeSlot) freeSlot = &context;
     }
@@ -481,7 +608,6 @@ static RagdollContext* AllocateContext(CPed* ped) {
     freeSlot->ped = ped;
     return freeSlot;
 }
-
 static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
                         const CPedDamageResponse& response) {
     if (!g_cfg.enabled || !ped || !calculator || !IsAllowedPed(ped) || !IsWithinRadius(ped)) return;
@@ -541,67 +667,192 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
 
 static void ClearContext(CPed* ped) {
     RagdollContext* context = FindContext(ped);
-    if (context) *context = RagdollContext{};
+    if (context) ReleaseContext(*context);
 }
 
 static void ApplyRagdollPose(RagdollContext& context, float blend) {
+    if (!context.joltRagdoll || !context.hierarchy ||
+        context.hierarchy->numNodes != context.hAnimCount) return;
     RpHAnimHierarchy* hierarchy = context.hierarchy;
-    if (!hierarchy || hierarchy->numNodes != context.hAnimCount) return;
     RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!matrices || (hierarchy->flags & rpHANIMHIERARCHYLOCALSPACEMATRICES)) return;
 
-    // Root-to-leaf rotations make the rendered skeleton follow the constrained particles.
+    ragdoll::Vec3 simulated[kBoneCount]{};
+    JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+    for (int i = 0; i < kBoneCount; ++i) {
+        JPH::RVec3 bodyPosition;
+        JPH::Quat bodyRotation;
+        bodies.GetPositionAndRotation(context.joltRagdoll->GetBodyID(i), bodyPosition, bodyRotation);
+        const ragdoll::Vec3 center = FromJoltPosition(bodyPosition);
+        if (i == 0) {
+            simulated[i] = center;
+        } else {
+            const JPH::Vec3 axis = bodyRotation * JPH::Vec3::sAxisY();
+            const ragdoll::Vec3 direction = FromJoltVector(axis);
+            simulated[i] = ragdoll::Add(center, ragdoll::Mul(direction, context.boneLength[i] * 0.5f));
+        }
+    }
+
+    // Root-to-leaf rotations preserve the game's HAnim hierarchy while the
+    // Jolt rigid bodies determine each segment's physical orientation.
     for (int i = 1; i < kBoneCount; ++i) {
         const int parentBone = kBones[i].parent;
-        if (parentBone < 0 || !context.solver.particles[i].enabled || !context.solver.particles[parentBone].enabled) continue;
+        if (parentBone < 0) continue;
         const int parentIndex = context.boneIndex[parentBone];
         const int childIndex = context.boneIndex[i];
-        if (parentIndex < 0 || childIndex < 0 || childIndex >= context.hAnimCount || parentIndex >= context.hAnimCount) continue;
+        if (parentIndex < 0 || childIndex < 0 ||
+            childIndex >= context.hAnimCount || parentIndex >= context.hAnimCount) continue;
         const ragdoll::Vec3 pivot = ToVec(matrices[parentIndex].pos);
         const ragdoll::Vec3 from = ragdoll::Sub(ToVec(matrices[childIndex].pos), pivot);
-        const ragdoll::Vec3 to = ragdoll::Sub(context.solver.particles[i].position,
-                                               context.solver.particles[parentBone].position);
-        RotateHierarchySubtree(matrices, childIndex, context.hAnimSubtreeEnd[childIndex], pivot, from, to, blend);
+        const ragdoll::Vec3 to = ragdoll::Sub(simulated[i], simulated[parentBone]);
+        RotateHierarchySubtree(matrices, childIndex, context.hAnimSubtreeEnd[childIndex],
+                               pivot, from, to, blend);
     }
 }
 
-static void ResolveWorldContacts(RagdollContext& context) {
-    if (!g_cfg.worldCollision || !context.solver.ready) return;
-    for (int i = 0; i < context.solver.count; ++i) {
-        ragdoll::Particle& particle = context.solver.particles[i];
-        if (!particle.enabled || i == context.solver.root) continue;
-        const ragdoll::Vec3 start = particle.previous;
-        const ragdoll::Vec3 end = particle.position;
-        const ragdoll::Vec3 travel = ragdoll::Sub(end, start);
-        if (!ragdoll::Finite(start) || !ragdoll::Finite(end) || ragdoll::Dot(travel, travel) < 0.000025f) continue;
+static void SetJointMotors(RagdollContext& context, bool enabled) {
+    if (!context.joltRagdoll) return;
+    const JPH::EMotorState state = enabled
+        ? JPH::EMotorState::PositionAndVelocity : JPH::EMotorState::Off;
+    for (int i = 0; i < context.joltRagdoll->GetConstraintCount(); ++i) {
+        auto* joint = static_cast<JPH::SwingTwistConstraint*>(context.joltRagdoll->GetConstraint(i));
+        joint->SetSwingMotorState(state);
+        joint->SetTwistMotorState(state);
+    }
+}
 
+static void ApplyPendingJoltImpulse(RagdollContext& context) {
+    if (!context.joltRagdoll || !context.pendingKick) return;
+    JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+    const JPH::Vec3 direction = ToJoltVector(context.pendingDirection).Normalized();
+    const JPH::RVec3 impactPoint = ToJoltPosition(context.pendingPoint);
+    for (int i = 1; i < kBoneCount; ++i) {
+        const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(i);
+        const ragdoll::Vec3 bodyPosition = FromJoltPosition(bodies.GetPosition(bodyID));
+        const float distance = ragdoll::Length(ragdoll::Sub(bodyPosition, context.pendingPoint));
+        const float falloff = 1.0f / (1.0f + distance * 0.55f);
+        JPH::Vec3 impulse = direction * (context.pendingStrength * 0.24f * falloff);
+        impulse += JPH::Vec3(0.0f, 0.0f, context.pendingLift * 0.18f * falloff);
+        bodies.AddImpulse(bodyID, impulse, impactPoint);
+    }
+    context.motorRelaxUntil = CTimer::GetTimeMS() + 320u;
+    SetJointMotors(context, false);
+    context.pendingKick = false;
+}
+
+static void SyncAllJoltRoots(float frameDt) {
+    if (!(frameDt > 0.0f)) return;
+    JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+    for (int i = 0; i < kMaxActivePeds; ++i) {
+        RagdollContext& context = g_contexts[i];
+        if (!context.active || !context.ped || !context.joltRagdoll ||
+            context.clump != context.ped->m_pRwClump ||
+            context.modelIndex != context.ped->m_nModelIndex ||
+            !context.hierarchy) continue;
+        RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(context.hierarchy);
+        if (!matrices || context.boneIndex[0] < 0) continue;
+        const RwMatrix& rootMatrix = matrices[context.boneIndex[0]];
+        const ragdoll::Vec3 rootPosition = ToVec(rootMatrix.pos);
+        bodies.MoveKinematic(context.joltRagdoll->GetBodyID(0),
+                             ToJoltPosition(rootPosition),
+                             GetRootRotation(rootMatrix), frameDt);
+    }
+}
+
+static void ResolveJoltWorldContacts(RagdollContext& context) {
+    if (!g_cfg.worldCollision || !context.joltRagdoll) return;
+    JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
+    for (int i = 1; i < kBoneCount; ++i) {
+        const JPH::BodyID bodyID = context.joltRagdoll->GetBodyID(i);
+        JPH::RVec3 positionJolt;
+        JPH::Quat rotation;
+        bodies.GetPositionAndRotation(bodyID, positionJolt, rotation);
+        ragdoll::Vec3 position = FromJoltPosition(positionJolt);
+        const ragdoll::Vec3 start = context.worldPositionValid[i]
+            ? context.previousBodyPosition[i] : position;
         CVector lineStart(start.x, start.y, start.z);
-        CVector lineEnd(end.x, end.y, end.z);
+        CVector lineEnd(position.x, position.y, position.z);
         CColPoint contact{};
         CEntity* hitEntity = nullptr;
-        // Skip peds to avoid tracing a ragdoll limb into its own parent ped;
-        // include buildings, vehicles and objects for real world surface response.
-        if (!CWorld::ProcessLineOfSight(lineStart, lineEnd, contact, hitEntity,
-                                        true, true, false, true, false, false, false, false)) continue;
+        bool hit = false;
+        const ragdoll::Vec3 travel = ragdoll::Sub(position, start);
+        if (ragdoll::Dot(travel, travel) >= 0.000025f) {
+            hit = CWorld::ProcessLineOfSight(lineStart, lineEnd, contact, hitEntity,
+                    true, true, false, true, false, false, false, false);
+        }
+        // A short vertical probe also maintains resting contact when the limb
+        // has nearly stopped and no longer sweeps through the surface.
+        if (!hit) {
+            CVector probeStart(position.x, position.y, position.z + kCollisionRadii[i]);
+            CVector probeEnd(position.x, position.y, position.z - kCollisionRadii[i]);
+            hit = CWorld::ProcessLineOfSight(probeStart, probeEnd, contact, hitEntity,
+                    true, true, false, true, false, false, false, false);
+        }
+        if (hit) {
+            const ragdoll::Vec3 normal = Normalize(ToVec(contact.GetNormal()));
+            const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
+            const float signedDistance = ragdoll::Dot(ragdoll::Sub(position, surfacePoint), normal);
+            if (signedDistance < kCollisionRadii[i]) {
+                position = ragdoll::Add(position,
+                    ragdoll::Mul(normal, kCollisionRadii[i] - signedDistance));
+                bodies.SetPositionAndRotation(bodyID, ToJoltPosition(position), rotation,
+                                               JPH::EActivation::Activate);
+            }
 
-        ragdoll::Vec3 normal = Normalize(ToVec(contact.GetNormal()));
-        if (!ragdoll::Finite(normal) || ragdoll::Length(normal) < 0.0001f) continue;
-        ragdoll::Vec3 velocity = ragdoll::Sub(end, start);
-        if (ragdoll::Dot(velocity, normal) > 0.0f) normal = ragdoll::Mul(normal, -1.0f);
-        const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
-        const float signedDistance = ragdoll::Dot(ragdoll::Sub(end, surfacePoint), normal);
-        if (signedDistance < particle.radius)
-            particle.position = ragdoll::Add(end, ragdoll::Mul(normal, particle.radius - signedDistance));
-
-        const float normalSpeed = ragdoll::Dot(velocity, normal);
-        if (normalSpeed < 0.0f) velocity = ragdoll::Sub(velocity, ragdoll::Mul(normal, (1.0f + g_cfg.groundRestitution) * normalSpeed));
-        const ragdoll::Vec3 normalVelocity = ragdoll::Mul(normal, ragdoll::Dot(velocity, normal));
-        const ragdoll::Vec3 tangentVelocity = ragdoll::Sub(velocity, normalVelocity);
-        velocity = ragdoll::Sub(velocity, ragdoll::Mul(tangentVelocity, g_cfg.groundFriction));
-        particle.previous = ragdoll::Sub(particle.position, velocity);
+            ragdoll::Vec3 velocity = FromJoltVector(bodies.GetLinearVelocity(bodyID));
+            const float normalSpeed = ragdoll::Dot(velocity, normal);
+            if (normalSpeed < 0.0f)
+                velocity = ragdoll::Sub(velocity,
+                    ragdoll::Mul(normal, (1.0f + g_cfg.groundRestitution) * normalSpeed));
+            const ragdoll::Vec3 normalVelocity = ragdoll::Mul(normal,
+                ragdoll::Dot(velocity, normal));
+            const ragdoll::Vec3 tangentVelocity = ragdoll::Sub(velocity, normalVelocity);
+            velocity = ragdoll::Sub(velocity,
+                ragdoll::Mul(tangentVelocity, g_cfg.groundFriction));
+            bodies.SetLinearVelocity(bodyID, ToJoltVector(velocity));
+        }
+        context.previousBodyPosition[i] = position;
+        context.worldPositionValid[i] = true;
     }
 }
 
+static void UpdateJoltWorldForFrame(float frameDt) {
+    if (g_lastJoltFrame == CTimer::m_FrameCounter) return;
+    g_lastJoltFrame = CTimer::m_FrameCounter;
+    if (!std::isfinite(frameDt) || frameDt < 0.0f) frameDt = 0.0f;
+    if (frameDt > 0.08f) frameDt = 0.08f;
+    gta4jolt::GetWorld().SetGravity(g_cfg.gravity);
+    SyncAllJoltRoots(frameDt);
+
+    g_joltAccumulator += frameDt;
+    const float fixedStep = static_cast<float>(g_cfg.updateIntervalMs) / 1000.0f;
+    int steps = 0;
+    while (g_joltAccumulator >= fixedStep && steps < 3) {
+        const uint32_t now = CTimer::GetTimeMS();
+        for (int i = 0; i < kMaxActivePeds; ++i) {
+            RagdollContext& context = g_contexts[i];
+            if (!context.active || !context.joltRagdoll) continue;
+            SetJointMotors(context,
+                static_cast<int32_t>(now - context.motorRelaxUntil) >= 0);
+        }
+        if (!gta4jolt::GetWorld().Step(fixedStep)) {
+            if (!g_loggedJoltStepError) {
+                LOGW("Jolt physics update returned an error; current frame skipped");
+                g_loggedJoltStepError = true;
+            }
+            break;
+        }
+        for (int i = 0; i < kMaxActivePeds; ++i) {
+            RagdollContext& context = g_contexts[i];
+            if (context.active && context.joltRagdoll)
+                ResolveJoltWorldContacts(context);
+        }
+        g_joltAccumulator -= fixedStep;
+        ++steps;
+    }
+    if (g_joltAccumulator >= fixedStep)
+        g_joltAccumulator = std::fmod(g_joltAccumulator, fixedStep);
+}
 static void UpdateRagdoll(CPed* ped) {
     RagdollContext* context = FindContext(ped);
     if (!context || !g_cfg.enabled) return;
@@ -615,9 +866,6 @@ static void UpdateRagdoll(CPed* ped) {
         ClearContext(ped);
         return;
     }
-    // Activation radius is checked when the damage event is queued. Once a
-    // ragdoll is active, keep simulating it even if the ped moves out of that
-    // radius; otherwise its pose would snap back to animation mid-fall.
     if (!IsAllowedPed(ped)) {
         ClearContext(ped);
         return;
@@ -625,46 +873,28 @@ static void UpdateRagdoll(CPed* ped) {
     if (context->lastFrame == CTimer::m_FrameCounter) return;
     context->lastFrame = CTimer::m_FrameCounter;
 
-    if (!context->active || context->clump != ped->m_pRwClump || context->modelIndex != ped->m_nModelIndex) {
+    if (!context->active || context->clump != ped->m_pRwClump ||
+        context->modelIndex != ped->m_nModelIndex) {
+        if (context->joltRagdoll) ReleaseContext(*context);
         if (!InitializeRagdoll(ped, *context)) return;
         context->pending = false;
         context->active = true;
         context->pendingKick = true;
     }
+
     RpHAnimHierarchy* hierarchy = context->hierarchy;
     if (!hierarchy || hierarchy->numNodes != context->hAnimCount) return;
     RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!matrices) return;
-    const ragdoll::Vec3 rootNow = ToVec(matrices[context->boneIndex[0]].pos);
-    ragdoll::AnchorRoot(context->solver, rootNow);
 
-    if (context->pendingKick) {
-        ragdoll::ApplyImpulse(context->solver, context->pendingDirection,
-                              context->pendingPoint, context->pendingStrength,
-                              context->pendingLift,
-                              static_cast<float>(g_cfg.updateIntervalMs) / 1000.0f,
-                              g_cfg.angularImpulse);
-        context->pendingKick = false;
-    }
+    if (context->pendingKick)
+        ApplyPendingJoltImpulse(*context);
 
     float frameDt = CTimer::GetTimeStepInSeconds();
     if (!std::isfinite(frameDt) || frameDt < 0.0f) frameDt = 0.0f;
     if (frameDt > 0.08f) frameDt = 0.08f;
-    context->accumulator += frameDt;
-    const float fixedStep = static_cast<float>(g_cfg.updateIntervalMs) / 1000.0f;
-    int steps = 0;
-    while (context->accumulator >= fixedStep && steps < 3) {
-        ragdoll::Step(context->solver, fixedStep, g_cfg.gravity, g_cfg.damping,
-                      g_cfg.solverIterations, g_cfg.jointStiffness,
-                      g_cfg.groundFriction, g_cfg.groundRestitution);
-        ResolveWorldContacts(*context);
-        context->accumulator -= fixedStep;
-        ++steps;
-    }
-    // Drop excess accumulated time after a hitch; never carry a permanent
-    // simulation debt into subsequent frames.
-    if (context->accumulator >= fixedStep)
-        context->accumulator = std::fmod(context->accumulator, fixedStep);
+    UpdateJoltWorldForFrame(frameDt);
+
     float poseBlend = 1.0f;
     if (context->recovering && g_cfg.recoveryBlendMs > 0) {
         const float elapsed = static_cast<float>(now - context->recoveryStartedAt);
@@ -674,13 +904,16 @@ static void UpdateRagdoll(CPed* ped) {
     ApplyRagdollPose(*context, poseBlend);
 }
 
-
 } // namespace
 
 ON_MOD_LOAD() {
     LoadConfig();
     if (!aml) {
         LOGW("AML interface tidak tersedia");
+        return;
+    }
+    if (!gta4jolt::GetWorld().Initialize(g_cfg.gravity)) {
+        LOGW("Jolt physics initialization failed; ragdoll hooks were not installed");
         return;
     }
 
@@ -697,6 +930,6 @@ ON_MOD_LOAD() {
         ClearContext(ped);
     };
 
-    LOGI("event hooks ready; articulated solver %d slots, %dms interval, %d iterations, recovery=%dms",
-         g_cfg.maxActivePeds, g_cfg.updateIntervalMs, g_cfg.solverIterations, g_cfg.recoveryBlendMs);
+    LOGI("event hooks ready; Jolt articulated ragdoll %d slots, %dms step, recovery=%dms",
+         g_cfg.maxActivePeds, g_cfg.updateIntervalMs, g_cfg.recoveryBlendMs);
 }
