@@ -1,0 +1,46 @@
+name: Build Ragdoll Source ZIP
+on:
+  push:
+    branches: [gta4-ragdoll-dev]
+    paths: [GTA4Ragdoll_source_revision.zip, .github/workflows/build-ragdoll-zip.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+      - name: Extract source
+        run: |
+          mkdir -p /tmp/ragdoll
+          unzip -q GTA4Ragdoll_source_revision.zip -d /tmp/ragdoll
+      - name: Get dependencies
+        working-directory: /tmp/ragdoll/GTA4Ragdoll
+        run: |
+          git clone https://github.com/RusJJ/AndroidModLoader.git /tmp/aml
+          git -C /tmp/aml checkout 69451dcf99c00b25a666e40cebf990551bb6d145
+          mkdir -p include
+          cp -R /tmp/aml/mod include/
+          git clone https://github.com/AndroidModLoader/aml-psdk.git external/aml-psdk
+          git -C external/aml-psdk checkout 95838a13efc10b9e20fba51ec11cb7f4c1611f88
+      - name: Test solver
+        working-directory: /tmp/ragdoll/GTA4Ragdoll
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/solver_tests.cpp -o /tmp/ragdoll_solver_tests
+          /tmp/ragdoll_solver_tests
+      - name: Build ARM64
+        working-directory: /tmp/ragdoll/GTA4Ragdoll
+        run: |
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./jni/Android.mk NDK_APPLICATION_MK=./jni/Application.mk NDK_LIBS_OUT=./output
+          mkdir -p package/mods package/configs
+          cp output/arm64-v8a/libGTA4Ragdoll.so package/mods/
+          cp GTA4Ragdoll.ini package/configs/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GTA4Ragdoll-AML-ARM64
+          path: /tmp/ragdoll/GTA4Ragdoll/package/
+          if-no-files-found: error
