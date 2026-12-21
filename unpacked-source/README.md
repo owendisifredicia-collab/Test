@@ -5,8 +5,8 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 ## Physics model
 
 - 25-link stock pedestrian subset with per-segment anatomical mass, collider radius, and joint bend/twist limits.
-- Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: a GTA-owned kinematic pelvis anchor plus capsule-shaped limb/spine segments. Dynamic links use an explicit approximately 69.8 kg adult segment-mass profile and Jolt-calculated inertia.
-- Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits and low passive angular friction. No pose motor pulls limbs back toward the standing bind pose after impact.
+- Jolt Physics 5.7.0 simulates a 25-part rigid-body rig with capsule-shaped limb/spine segments and Jolt-calculated inertia. The 80 kg base anatomical profile includes a pelvis mass and is scaled to the configured total ped mass (110 kg by default). Living upright peds retain a kinematic root; corpses detach the pelvis into a dynamic rigid body so the whole body can fall.
+- Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits, passive friction, and configured position motors. Motors retain the captured upright pose only while a living ped is standing; they switch off for downed peds and corpses. This is posture resistance, not a full adaptive Euphoria balance controller.
 - Damage responses use the hit-zone to select a local impact point for bullets, fists and other damage. A contact impulse enters only the nearest anatomical link and propagates through joints. Non-lethal vehicle hits use the physical-collision path, with an acceptance threshold and debounce to prevent continuous rubbing from repeatedly launching a ped.
 - The pelvis anchor follows the CPed world transform, not the changing vanilla fall/get-up pelvis animation. Visual HAnim joints are both rotated and translated to the simulated Jolt joint positions.
 - A live ragdoll remains fully physical while prone or dead. Blending to the stock GTA SA get-up animation begins only when the ped enters GETUP (or returns to standing after a non-fall stagger).
@@ -15,7 +15,7 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 
 ## Important limitation
 
-This is **not Rockstar's Euphoria engine** and cannot reproduce GTA IV's complete active ragdoll behavior. The mod has no access to GTA IV's rigid-body solver, muscle/behavior controllers, contact manifolds, balance controller, or authored get-up system. The pelvis/root and primary collision remain owned by GTA SA. Limb collision uses swept point traces plus per-bone radii, with simplified non-adjacent bone-sphere self-collision; it is not a full capsule manifold or a complete ped-to-ped contact solver, and may miss contacts that begin already deeply embedded in geometry. Damage is detected by the PSDK ped damage-response callback; falls, burning and strong ped/vehicle physical collisions are detected separately from CPed state and collision data. Physical collision detection is best-effort polling of GTA's last-collision fields, not a custom full-body collision callback.
+This is **not Rockstar's Euphoria engine** and cannot reproduce GTA IV's complete active ragdoll behavior. The mod has no access to GTA IV's rigid-body solver, muscle/behavior controllers, contact manifolds, balance controller, or authored get-up system. The living ped's root and primary collision remain owned by GTA SA; corpse pelvis roots are simulated dynamically in Jolt while the dead CPed remains the render owner. Limb collision uses swept point traces plus sampled capsule support points, with simplified non-adjacent bone-sphere self-collision; it is not a full capsule manifold or a complete ped-to-ped contact solver, and may miss contacts that begin already deeply embedded in geometry. Damage is detected by the PSDK ped damage-response callback; falls, burning and strong ped/vehicle physical collisions are detected separately from CPed state and collision data. Physical collision detection is best-effort polling of GTA's last-collision fields, not a custom full-body collision callback.
 
 The result is a more physically articulated and weight-differentiated response within GTA SA's exposed skeletal/render hooks, not a literal GTA IV port. The stock GTA SA get-up animation remains the recovery animation. Models that lack the expected HAnim bone tags or use `LOCALSPACEMATRICES` are skipped safely.
 
@@ -42,9 +42,19 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Physics | `RecoveryBlendMs` | `1300` | Blend duration back to vanilla GETUP animation after the get-up state begins (0 disables blending) |
 | Physics | `FireReactionIntervalMs` | `720` | Interval between small fire flailing impulses |
 | Physics | `CollisionDebounceMs` | `350` | Minimum time between accepted physical impact impulses per ped |
-| Physics | `HumanMassKg` | `70.0` | Scales the adult anatomical segment-mass profile |
-| Physics | `MaxBodyLinearVelocity` | `18.0` | Safety cap for each Jolt segment linear speed (m/s) |
+| Physics / PedMass | `HumanMassKg` / `TotalMassKilograms` | `110.0` | Scales the adult anatomical segment-mass profile, including pelvis |
+| Physics / ActiveMotion | `MaxBodyLinearVelocity` / `MaximumBodySpeed` | `34.0` | Safety cap for each Jolt segment linear speed (m/s) |
 | Physics | `MaxBodyAngularVelocity` | `12.0` | Safety cap for each Jolt segment angular speed (rad/s) |
+| ActiveBalance | `RetainBalance` | `1` | Enables low-torque posture motors while a living ped remains upright |
+| ActiveMotion | `AirResistance` | `0.8` | Linear damping for living articulated bodies |
+| ActiveMotion | `MotorFrequencyHz` / `MotorDamping` | `11.5` / `0.9` | Swing/twist posture motor response |
+| ActiveMotion | `SoftJointLimits` | `1` | Slightly widens the anatomical swing/twist limits for less brittle stops |
+| ActiveMotion | `RelaxedPostureStrength` | `1.1` | Scales the per-joint posture motor torque limits |
+| ActiveMotion | `SpineTorque` / `LimbTorque` / `NeckTorque` | `560` / `330` / `90` | Per-group motor torque limits, in N·m before posture scaling |
+| ActiveMotion | `JointViscousDamping` / `PassiveJointFriction` | `0.85` / `0.85` | Body angular damping and passive joint friction |
+| ActiveMotion | `CorpseLinearDrag` | `2.0` | Linear and angular damping for corpses |
+| Recovery | `MinimumStandableGroundNormal` | `0.48` | Minimum ground normal Z used by support probes |
+| GroundCollision | `ProbeStartHeight` / `GroundProbeDepth` | `0.45` / `0.65` | Vertical support probe range around capsule samples |
 | Physics | `CollisionDamageThreshold` | `3.5` | Minimum GTA collision damage intensity to trigger physical ped/vehicle impact |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
@@ -57,7 +67,7 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Physics | `AngularImpulse` | `0.55` | Scales the small bounded angular impulse at the impact point |
 | Physics | `RootForceMultiplier` | `0.0` | Scales force sent to GTA's native ped root controller; disabled by default to avoid duplicate vehicle impulses |
 
-All numeric settings are clamped when loaded. The mass profile is an approximation for a 70 kg adult and is scaled by `HumanMassKg`; the pelvis anchor remains kinematic because GTA SA still owns the CPed entity transform. The new impulse path and collision debounce reduce repeated/duplicate force, but in-game tests are still required to tune hit thresholds for the actual collision values exposed by the target GTA SA build.
+All numeric settings are clamped when loaded. The segment mass ratios are approximations. `HumanMassKg`/`TotalMassKilograms` scales the profile to 110 kg by default. The corpse root is dynamic; living upright roots remain synchronized to the native CPed transform. The ActiveMotion values are translated into Jolt motor, mass, damping, and probe settings; they are not copied from the binary as executable code. Protective reactions, adaptive balance, free-fall windmilling, water physics, and other behaviour controllers remain future work. No dismemberment, gibs, wound, or gore parameters are included. In-game tests are still required to validate the new corpse root and ground probes on the target GTA SA build.
 
 ## Build
 
