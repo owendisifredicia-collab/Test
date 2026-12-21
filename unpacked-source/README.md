@@ -8,9 +8,9 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 - Jolt Physics 5.7.0 simulates a 25-part rigid-body rig with capsule-shaped limb/spine segments and Jolt-calculated inertia. The 80 kg base anatomical profile includes a pelvis mass and is scaled to the configured total ped mass (110 kg by default). Living upright peds retain a kinematic root; corpses detach the pelvis into a dynamic rigid body so the whole body can fall.
 - Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits, passive friction, and configured position motors. Motors retain the captured upright pose only while a living ped is standing; they switch off for downed peds and corpses. This is posture resistance, not a full adaptive Euphoria balance controller.
 - Damage responses use the hit-zone to select a local impact point for bullets, fists and other damage. A contact impulse enters only the nearest anatomical link and propagates through joints. Non-lethal vehicle hits use the physical-collision path, with an acceptance threshold and debounce to prevent continuous rubbing from repeatedly launching a ped.
-- The pelvis anchor follows the CPed world transform, not the changing vanilla fall/get-up pelvis animation. Visual HAnim joints are both rotated and translated to the simulated Jolt joint positions.
+- A living ped's Jolt pelvis follows the CPed world transform; a dead corpse releases the mass-bearing pelvis as a dynamic body. Visual HAnim joints are both rotated and translated to the simulated Jolt joint positions.
 - A live ragdoll remains fully physical while prone or dead. Blending to the stock GTA SA get-up animation begins only when the ped enters GETUP (or returns to standing after a non-fall stagger).
-- Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept/vertical PSDK line-of-sight probes, followed by friction/restitution response; this is not a full Jolt mesh-contact manifold.
+- Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept PSDK line traces plus three vertical support probes along each capsule (both cap centers and midpoint). A rate-limited ground audit log reports support hits and corrected bodies to diagnose residual floating. This remains an approximation, not a full Jolt mesh-contact manifold.
 - Linear/angular body-speed caps and conservative impact defaults limit explosive responses. Native GTA root-force injection is disabled by default to avoid double-counting vehicle impacts. Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
 
 ## Important limitation
@@ -58,7 +58,7 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Physics | `CollisionDamageThreshold` | `3.5` | Minimum GTA collision damage intensity to trigger physical ped/vehicle impact |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
-| Physics | `Damping` | `0.965` | Maps to linear/angular damping of Jolt rigid bodies |
+| Physics | `Damping` | `0.965` | Legacy compatibility key mapped to a derived air-resistance value; explicit `ActiveMotion.AirResistance` overrides it |
 | Physics | `JointStiffness` | `0.65` | Scales passive joint friction; active pose motors remain disabled |
 | Physics | `GroundFriction` | `0.68` | Tangential velocity removed at the floor |
 | Physics | `GroundRestitution` | `0.06` | Small vertical bounce at floor contact |

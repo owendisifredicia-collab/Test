@@ -158,6 +158,7 @@ struct RagdollContext {
     uint32_t lastFrame = UINT32_MAX;
     uint32_t lastCollisionTime = 0;
     uint32_t lastCollisionAcceptedAt = 0;
+    uint32_t lastGroundLogAt = 0;
     uint32_t lastFireKickAt = 0;
     ragdoll::Vec3 rootLocalOffset{};
     ragdoll::Vec3 pendingDirection{0.0f, 0.0f, 1.0f};
@@ -260,7 +261,10 @@ static void ApplyConfigValue(const char* key, const char* value) {
     else if (!std::strcmp(key, "MinDamage")) g_cfg.minDamage = ReadFloat(value, g_cfg.minDamage, 0.0f, 1000.0f);
     else if (!std::strcmp(key, "CollisionDamageThreshold")) g_cfg.collisionDamageThreshold = ReadFloat(value, g_cfg.collisionDamageThreshold, 0.1f, 20.0f);
     else if (!std::strcmp(key, "Gravity")) g_cfg.gravity = ReadFloat(value, g_cfg.gravity, 0.0f, 30.0f);
-    else if (!std::strcmp(key, "Damping")) g_cfg.damping = ReadFloat(value, g_cfg.damping, 0.80f, 1.0f);
+    else if (!std::strcmp(key, "Damping")) {
+        g_cfg.damping = ReadFloat(value, g_cfg.damping, 0.80f, 1.0f);
+        g_cfg.airResistance = 0.04f + (1.0f - g_cfg.damping) * 2.0f;
+    }
     else if (!std::strcmp(key, "JointStiffness")) g_cfg.jointStiffness = ReadFloat(value, g_cfg.jointStiffness, 0.1f, 1.0f);
     else if (!std::strcmp(key, "GroundFriction")) g_cfg.groundFriction = ReadFloat(value, g_cfg.groundFriction, 0.0f, 1.0f);
     else if (!std::strcmp(key, "GroundRestitution")) g_cfg.groundRestitution = ReadFloat(value, g_cfg.groundRestitution, 0.0f, 0.35f);
@@ -1188,6 +1192,9 @@ static void ResolveJoltWorldContacts(RagdollContext& context, float fixedStep) {
     if (!g_cfg.worldCollision || !context.joltRagdoll) return;
     JPH::BodyInterface& bodies = gta4jolt::GetWorld().GetSystem().GetBodyInterface();
     const int firstBody = context.rootDetached ? 0 : 1;
+    const int bodyCount = kBoneCount - firstBody;
+    int supportHits = 0;
+    int correctedBodies = 0;
     CEntity*& previousIgnore = CWorld::pIgnoreEntity();
     CEntity* savedIgnore = previousIgnore;
     previousIgnore = context.ped;
@@ -1250,6 +1257,7 @@ static void ResolveJoltWorldContacts(RagdollContext& context, float fixedStep) {
             const ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
             // Vertical support probes should only accept walkable ground/surfaces.
             if (normal.z < g_cfg.minimumGroundNormal) continue;
+            ++supportHits;
             const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
             const float signedDistance = ragdoll::Dot(
                 ragdoll::Sub(samplePoint, surfacePoint), normal);
@@ -1261,6 +1269,7 @@ static void ResolveJoltWorldContacts(RagdollContext& context, float fixedStep) {
         }
 
         if (bestPenetration > 0.0f) {
+            if (bestPenetration > 0.005f) ++correctedBodies;
             position = ragdoll::Add(position,
                 ragdoll::Mul(bestNormal, bestPenetration));
             bodies.SetPositionAndRotation(bodyID, ToJoltPosition(position), rotation,
@@ -1287,6 +1296,17 @@ static void ResolveJoltWorldContacts(RagdollContext& context, float fixedStep) {
         context.worldPositionValid[i] = true;
     }
     previousIgnore = savedIgnore;
+
+    const uint32_t now = CTimer::GetTimeMS();
+    if (static_cast<uint32_t>(now - context.lastGroundLogAt) >= 1000u) {
+        const ragdoll::Vec3 rootPosition =
+            FromJoltPosition(bodies.GetPosition(context.joltRagdoll->GetBodyID(0)));
+        ragdoll_diag::Write(
+            "ground audit: model=%d root=%s rootZ=%.3f supports=%d corrected=%d bodies=%d",
+            context.modelIndex, context.rootDetached ? "dynamic" : "kinematic",
+            rootPosition.z, supportHits, correctedBodies, bodyCount);
+        context.lastGroundLogAt = now;
+    }
 }
 
 static void UpdateJoltWorldForFrame(float frameDt) {
