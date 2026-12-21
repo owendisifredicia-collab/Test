@@ -1,6 +1,7 @@
 #pragma once
 
 #include <android/log.h>
+#include "diagnostics.h"
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -43,7 +44,7 @@ inline void Trace(const char *format, ...) {
     va_start(args, format);
     std::vsnprintf(message, sizeof(message), format, args);
     va_end(args);
-    JOLT_LOGI("Jolt: %s", message);
+    ragdoll_diag::Write("Jolt: %s", message);
 }
 
 class World final {
@@ -56,10 +57,19 @@ public:
 
         // Jolt allocators and worker infrastructure must be created only after
         // its default allocator and type registry have been installed.
+        ragdoll_diag::Write("Jolt: verifying ABI before registration");
+        JPH::Trace = &gta4jolt::Trace;
+        if (!JPH::VerifyJoltVersionID()) {
+            ragdoll_diag::Write("Jolt: ABI mismatch; refusing initialization");
+            return false;
+        }
+        ragdoll_diag::Write("Jolt: registering allocator");
         JPH::RegisterDefaultAllocator();
         JPH::Factory::sInstance = new JPH::Factory();
         JPH::Trace = &gta4jolt::Trace;
+        ragdoll_diag::Write("Jolt: registering types");
         JPH::RegisterTypes();
+        ragdoll_diag::Write("Jolt: types registered");
 
         m_tempAllocator = new JPH::TempAllocatorImpl(4 * 1024 * 1024);
         m_jobSystem = new JPH::JobSystemSingleThreaded(1024);
@@ -68,13 +78,16 @@ public:
             return false;
         }
 
+        ragdoll_diag::Write("Jolt: creating physics system");
         m_system = new JPH::PhysicsSystem();
+        ragdoll_diag::Write("Jolt: initializing physics system");
         m_system->Init(256, 0, 1024, 1024,
                       m_broadPhaseLayers,
                       m_objectVsBroadPhaseFilter,
                       m_objectLayerPairFilter);
         m_system->SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
         m_initialized = true;
+        ragdoll_diag::Write("Jolt: world ready");
         JOLT_LOGI("Jolt Physics 5.7.0 initialized (ARM64, single threaded)");
         return true;
     }

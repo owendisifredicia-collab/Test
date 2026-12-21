@@ -16,6 +16,7 @@
 #include <aml-psdk/renderware/RpSkin.h>
 
 #include "ragdoll_solver.h"
+#include "diagnostics.h"
 #include "jolt_runtime.h"
 
 #include <Jolt/Physics/Ragdoll/Ragdoll.h>
@@ -392,7 +393,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     if (!matrices) return false;
     auto &world = gta4jolt::GetWorld();
     if (!world.IsInitialized()) {
-        LOGI("Initializing Jolt on first ragdoll activation");
+        ragdoll_diag::Write("Initializing Jolt on first ragdoll activation");
         if (!world.Initialize(g_cfg.gravity)) {
             LOGW("Jolt initialization failed");
             return false;
@@ -531,7 +532,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         }
         context.worldPositionValid[i] = true;
     }
-    LOGI("Jolt articulated rig ready: model=%d bones=%d joints=%d",
+    ragdoll_diag::Write("Jolt articulated rig ready: model=%d bones=%d joints=%d",
          context.modelIndex, kBoneCount, static_cast<int>(context.joltRagdoll->GetConstraintCount()));
     return true;
 }
@@ -937,6 +938,7 @@ static void UpdateRagdoll(CPed* ped) {
 } // namespace
 
 ON_MOD_LOAD() {
+    if (aml) ragdoll_diag::Init(aml->GetAndroidDataPath());
     LoadConfig();
     if (!aml) {
         LOGW("AML interface tidak tersedia");
