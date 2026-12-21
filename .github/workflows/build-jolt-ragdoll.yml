@@ -21,6 +21,7 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24 \
             -DANDROID_STL=c++_static \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DBUILD_SHARED_LIBS=OFF \
@@ -34,6 +35,16 @@ jobs:
           JOLT_LIB="$(find /tmp/JoltPhysics/build-android -name libJolt.a -print -quit)"
           test -n "$JOLT_LIB"
           mkdir -p unpacked-source/external
+          python3 - <<'PY'
+          import json, shlex
+          db = json.load(open('/tmp/JoltPhysics/build-android/compile_commands.json'))
+          entry = next(e for e in db if '/Jolt/Physics/' in e['file'] and e['file'].endswith('.cpp'))
+          args = shlex.split(entry['command']) if 'command' in entry else entry['arguments']
+          defs = sorted({a for a in args if a.startswith('-DJPH_')})
+          print('Jolt definitions:', defs)
+          with open('unpacked-source/jni/jolt-defines.mk', 'w') as f:
+              f.write('LOCAL_CPPFLAGS += ' + ' '.join(defs) + '\\n')
+          PY
           cp "$JOLT_LIB" unpacked-source/external/libJolt.a
           cp -R /tmp/JoltPhysics/Jolt unpacked-source/external/
       - name: Get pinned AML headers
