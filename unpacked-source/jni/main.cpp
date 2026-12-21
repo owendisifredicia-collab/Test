@@ -284,13 +284,6 @@ static void LoadConfig() {
 
 static ragdoll::Vec3 ToVec(const CVector& v) { return {v.x, v.y, v.z}; }
 static RwV3d ToRw(ragdoll::Vec3 v) { return {v.x, v.y, v.z}; }
-static ragdoll::Vec3 Cross(ragdoll::Vec3 a, ragdoll::Vec3 b) {
-    return {a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x};
-}
-static ragdoll::Vec3 Normalize(ragdoll::Vec3 v) {
-    const float len = ragdoll::Length(v);
-    return len > 0.0001f ? ragdoll::Mul(v, 1.0f / len) : ragdoll::Vec3{0.0f, 0.0f, 1.0f};
-}
 
 struct AtomicSearch {
     RpAtomic* atomic = nullptr;
@@ -507,7 +500,13 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     context.modelIndex = ped->m_nModelIndex;
     context.motorRelaxUntil = 0;
     for (int i = 0; i < kBoneCount; ++i) {
-        context.previousBodyPosition[i] = positions[i];
+        if (i == 0) {
+            context.previousBodyPosition[i] = positions[i];
+        } else {
+            const int parent = kBones[i].parent;
+            context.previousBodyPosition[i] = ragdoll::Mul(
+                ragdoll::Add(positions[parent], positions[i]), 0.5f);
+        }
         context.worldPositionValid[i] = true;
     }
     LOGI("Jolt articulated rig ready: model=%d bones=%d joints=%d",
@@ -515,7 +514,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     return true;
 }
 static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float cosine, float sine) {
-    return ragdoll::Add(ragdoll::Add(ragdoll::Mul(value, cosine), ragdoll::Mul(Cross(axis, value), sine)),
+    return ragdoll::Add(ragdoll::Add(ragdoll::Mul(value, cosine), ragdoll::Mul(ragdoll::Cross(axis, value), sine)),
                         ragdoll::Mul(axis, ragdoll::Dot(axis, value) * (1.0f - cosine)));
 }
 
@@ -529,14 +528,14 @@ static void RotateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtre
     if (!(fromLength > 0.0001f) || !(toLength > 0.0001f)) return;
     from = ragdoll::Mul(from, 1.0f / fromLength);
     to = ragdoll::Mul(to, 1.0f / toLength);
-    ragdoll::Vec3 axis = Cross(from, to);
+    ragdoll::Vec3 axis = ragdoll::Cross(from, to);
     float sine = ragdoll::Length(axis);
     float cosine = ragdoll::Dot(from, to);
     if (sine < 0.0001f) {
         if (cosine > 0.0f) return;
-        axis = Cross(from, {1.0f, 0.0f, 0.0f});
-        if (ragdoll::Length(axis) < 0.0001f) axis = Cross(from, {0.0f, 1.0f, 0.0f});
-        axis = Normalize(axis);
+        axis = ragdoll::Cross(from, {1.0f, 0.0f, 0.0f});
+        if (ragdoll::Length(axis) < 0.0001f) axis = ragdoll::Cross(from, {0.0f, 1.0f, 0.0f});
+        axis = ragdoll::Normalize(axis);
         cosine = -1.0f;
         sine = 0.0f;
     } else {
@@ -638,7 +637,7 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
     context->expiresAt = context->pendingSince + static_cast<uint32_t>(g_cfg.durationMs);
     context->pendingKick = true;
     context->recovering = false;
-    const ragdoll::Vec3 impactDirection = Normalize(direction);
+    const ragdoll::Vec3 impactDirection = ragdoll::Normalize(direction);
     context->pendingDirection = impactDirection;
     context->pendingPoint = ragdoll::Add(target, {0.0f, 0.0f, 0.62f});
     const float damageScale = killed ? 1.15f : (calculator->m_fRawDamage > 0.0f ? calculator->m_fRawDamage / 18.0f : 0.65f);
@@ -789,7 +788,7 @@ static void ResolveJoltWorldContacts(RagdollContext& context) {
                     true, true, false, true, false, false, false, false);
         }
         if (hit) {
-            const ragdoll::Vec3 normal = Normalize(ToVec(contact.GetNormal()));
+            const ragdoll::Vec3 normal = ragdoll::Normalize(ToVec(contact.GetNormal()));
             const ragdoll::Vec3 surfacePoint = ToVec(contact.GetPosition());
             const float signedDistance = ragdoll::Dot(ragdoll::Sub(position, surfacePoint), normal);
             if (signedDistance < kCollisionRadii[i]) {
