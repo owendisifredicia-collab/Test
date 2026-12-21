@@ -752,6 +752,7 @@ static void QueueImpact(CPedDamageResponseCalculator* calculator, CPed* ped,
 
     // Let GTA's native CPhysical controller move the pelvis/root and resolve world collision.
     // The skeletal solver follows that root, so we do not replace the game's main collision system.
+    const ragdoll::Vec3 impactDirection = context->pendingDirection;
     if (g_cfg.rootForceMultiplier > 0.0f) {
         constexpr float kApproxPedMass = 70.0f;
         const float forceScale = kApproxPedMass * g_cfg.rootForceMultiplier;
