@@ -43,7 +43,7 @@ jobs:
           defs = sorted({a for a in args if a.startswith('-DJPH_')})
           print('Jolt definitions:', defs)
           with open('unpacked-source/jni/jolt-defines.mk', 'w') as f:
-              f.write('LOCAL_CPPFLAGS += ' + ' '.join(defs) + '\\n')
+              f.write('LOCAL_CPPFLAGS += ' + ' '.join(defs) + chr(10))
           PY
           cp "$JOLT_LIB" unpacked-source/external/libJolt.a
           cp -R /tmp/JoltPhysics/Jolt unpacked-source/external/
