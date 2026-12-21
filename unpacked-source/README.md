@@ -7,15 +7,17 @@ An Euphoria-inspired articulated ragdoll overlay for GTA San Andreas Android 2.1
 - 25-bone stock pedestrian subset with per-bone inverse mass, collision radius, and joint bend limits.
 - Jolt Physics 5.7.0 simulates a 25-part rigid-body rig: pelvis anchor plus capsule-shaped limb/spine segments.
 - Adjacent segments connect through 3D swing-twist constraints with anatomical swing/twist limits and low passive angular friction. No pose motor pulls limbs back toward the standing bind pose after impact.
-- Impacts apply linear impulses and off-centre angular impulses with distance falloff. Muscle motors relax briefly after impact, then re-engage to stabilize the articulated body. GTA's native ped root still receives a smaller bounded force.
+- Damage responses use the hit-zone to select a local impact point for bullets, fists and other damage. Separate state triggers cover falls, burning and death; physical collision polling adds ped/vehicle body impacts.
+- The pelvis anchor follows the CPed world transform, not the changing vanilla fall/get-up pelvis animation. Visual HAnim joints are both rotated and translated to the simulated Jolt joint positions.
+- A live ragdoll remains fully physical while prone or dead. Blending to the stock GTA SA get-up animation begins only when the ped enters GETUP (or returns to standing after a non-fall stagger).
 - Jolt handles limb-to-limb and ragdoll-to-ragdoll rigid-body contacts. Native San Andreas geometry is bridged through swept/vertical PSDK line-of-sight probes, followed by friction/restitution response; this is not a full Jolt mesh-contact manifold.
 - Fixed-size arrays, a single-thread Jolt job system, a fixed timestep, and capped active peds keep work bounded for Android.
 
 ## Important limitation
 
-This is **not Rockstar's Euphoria engine** and cannot reproduce GTA IV's complete active ragdoll behavior. The mod has no access to GTA IV's rigid-body solver, muscle/behavior controllers, contact manifolds, balance controller, or authored get-up system. The pelvis/root and primary collision remain owned by GTA SA. Limb collision uses swept point traces plus per-bone radii, with simplified non-adjacent bone-sphere self-collision; it is not a full capsule manifold or a complete ped-to-ped contact solver, and may miss contacts that begin already deeply embedded in geometry. The current event trigger is the PSDK ped damage-response callback, so scripted falls that bypass that callback may not activate it.
+This is **not Rockstar's Euphoria engine** and cannot reproduce GTA IV's complete active ragdoll behavior. The mod has no access to GTA IV's rigid-body solver, muscle/behavior controllers, contact manifolds, balance controller, or authored get-up system. The pelvis/root and primary collision remain owned by GTA SA. Limb collision uses swept point traces plus per-bone radii, with simplified non-adjacent bone-sphere self-collision; it is not a full capsule manifold or a complete ped-to-ped contact solver, and may miss contacts that begin already deeply embedded in geometry. Damage is detected by the PSDK ped damage-response callback; falls, burning and strong ped/vehicle physical collisions are detected separately from CPed state and collision data. Physical collision detection is best-effort polling of GTA's last-collision fields, not a custom full-body collision callback.
 
-The result is a more physically articulated and weight-differentiated response within GTA SA's exposed skeletal/render hooks, not a literal GTA IV port. Models that lack the expected HAnim bone tags or use `LOCALSPACEMATRICES` are skipped safely.
+The result is a more physically articulated and weight-differentiated response within GTA SA's exposed skeletal/render hooks, not a literal GTA IV port. The stock GTA SA get-up animation remains the recovery animation. Models that lack the expected HAnim bone tags or use `LOCALSPACEMATRICES` are skipped safely.
 
 ## Configuration
 
@@ -29,13 +31,17 @@ The mod creates `GTA4Ragdoll.ini` in AML's config directory on first launch. A c
 | Triggers | `DamageTrigger` | `1` | General qualifying damage responses |
 | Triggers | `VehicleImpact` | `1` | Vehicle-inflicted damage / moving-vehicle jump-out damage |
 | Triggers | `DeathTrigger` | `1` | Allow ragdoll on lethal damage |
+| Triggers | `FallTrigger` | `1` | Trigger ragdoll when GTA enters FALL / downed STAGGER |
+| Triggers | `FireTrigger` | `1` | Trigger and add periodic flailing impulses while burning |
+| Triggers | `PedCollisionTrigger` | `1` | Detect strong physical hits involving another ped or vehicle |
 | Triggers | `WorldCollision` | `1` | Trace limb contacts against buildings, vehicles and objects |
 | Performance | `MaxActivePeds` | `4` | Simultaneous ragdolls (1–8) |
 | Performance | `ActivationRadius` | `42.0` | Maximum distance from player, in game units |
 | Performance | `UpdateIntervalMs` | `20` | Physics tick (16–66 ms) |
 | Performance | `SolverIterations` | `12` | Jolt velocity solver steps per tick (2–16); position steps are derived from this |
-| Physics | `DurationMs` | `4500` | Full ragdoll override duration |
-| Physics | `RecoveryBlendMs` | `1300` | Smooth eased blend back to vanilla fall/get-up animation (0 disables blending) |
+| Physics | `RecoveryBlendMs` | `1300` | Blend duration back to vanilla GETUP animation after the get-up state begins (0 disables blending) |
+| Physics | `FireReactionIntervalMs` | `720` | Interval between small fire flailing impulses |
+| Physics | `CollisionDamageThreshold` | `1.2` | Minimum GTA collision damage intensity to trigger physical ped/vehicle impact |
 | Physics | `MinDamage` | `7.0` | Minimum raw damage to trigger |
 | Physics | `Gravity` | `9.81` | Downward acceleration in solver space |
 | Physics | `Damping` | `0.965` | Maps to linear/angular damping of Jolt rigid bodies |
