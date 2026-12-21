@@ -4,7 +4,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
-#include <Jolt/Core/JobSystemThreadPool.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/Memory.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -62,7 +62,7 @@ public:
         JPH::RegisterTypes();
 
         m_tempAllocator = new JPH::TempAllocatorImpl(4 * 1024 * 1024);
-        m_jobSystem = new JPH::JobSystemThreadPool(1024, 128, 0);
+        m_jobSystem = new JPH::JobSystemSingleThreaded(1024);
         if (!m_tempAllocator || !m_jobSystem || !JPH::VerifyJoltVersionID()) {
             JOLT_LOGW("Jolt runtime allocation or ABI check failed");
             return false;
@@ -74,7 +74,7 @@ public:
                       m_objectLayerPairFilter);
         m_system.SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
         m_initialized = true;
-        JOLT_LOGI("Jolt Physics 5.7.0 initialized (ARM64, single worker)");
+        JOLT_LOGI("Jolt Physics 5.7.0 initialized (ARM64, single threaded)");
         return true;
     }
 
@@ -109,7 +109,7 @@ private:
     ObjectLayerPairFilter m_objectLayerPairFilter{};
     JPH::PhysicsSystem m_system{};
     JPH::TempAllocatorImpl *m_tempAllocator = nullptr;
-    JPH::JobSystemThreadPool *m_jobSystem = nullptr;
+    JPH::JobSystemSingleThreaded *m_jobSystem = nullptr;
     bool m_initialized = false;
 };
 
