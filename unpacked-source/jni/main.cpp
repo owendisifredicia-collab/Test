@@ -69,6 +69,7 @@ struct Config {
     float maxBodyLinearVelocity = 34.0f;
     float maxBodyAngularVelocity = 12.0f;
     float airResistance = 0.8f;
+    float jointViscousDamping = 0.85f;
     float motorFrequencyHz = 11.5f;
     float motorDamping = 0.9f;
     float relaxedPostureStrength = 1.1f;
@@ -619,6 +620,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
 
     settings->Stabilize();
     settings->CalculateConstraintPriorities();
+    settings->CalculateBodyIndexToConstraintIndex();
     // Exclude non-adjacent body pairs that already overlap in the ped's
     // starting animation pose. Without this pose-aware filter, the first
     // solver step can explosively push arms/legs away from the torso.
