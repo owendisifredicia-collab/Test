@@ -13,6 +13,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <new>
 
 namespace gta4jolt {
 
@@ -54,14 +55,23 @@ public:
             return true;
         }
 
+        // Jolt allocators and worker infrastructure must be created only after
+        // its default allocator and type registry have been installed.
         JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
+        JPH::Factory::sInstance = new (std::nothrow) JPH::Factory();
         if (!JPH::Factory::sInstance) {
             JOLT_LOGW("Jolt factory allocation failed");
             return false;
         }
         JPH::RegisterTypes();
         JPH::Trace = &gta4jolt::Trace;
+
+        m_tempAllocator = new (std::nothrow) JPH::TempAllocatorImpl(4 * 1024 * 1024);
+        m_jobSystem = new (std::nothrow) JPH::JobSystemThreadPool(1024, 128, 0);
+        if (!m_tempAllocator || !m_jobSystem || !JPH::VerifyJoltVersion()) {
+            JOLT_LOGW("Jolt runtime allocation or ABI check failed");
+            return false;
+        }
 
         m_system.Init(256, 0, 1024, 1024,
                       m_broadPhaseLayers,
@@ -79,9 +89,10 @@ public:
     }
 
     bool Step(float dt) {
-        if (!m_initialized || !(dt > 0.0f) || dt > 0.08f)
+        if (!m_initialized || !m_tempAllocator || !m_jobSystem ||
+            !(dt > 0.0f) || dt > 0.08f)
             return false;
-        const JPH::EPhysicsUpdateError errors = m_system.Update(dt, 1, &m_tempAllocator, &m_jobSystem);
+        const JPH::EPhysicsUpdateError errors = m_system.Update(dt, 1, m_tempAllocator, m_jobSystem);
         return errors == JPH::EPhysicsUpdateError::None;
     }
 
@@ -93,8 +104,8 @@ private:
     ObjectVsBroadPhaseFilter m_objectVsBroadPhaseFilter{};
     ObjectLayerPairFilter m_objectLayerPairFilter{};
     JPH::PhysicsSystem m_system{};
-    JPH::TempAllocatorImpl m_tempAllocator{4 * 1024 * 1024};
-    JPH::JobSystemThreadPool m_jobSystem{1024, 128, 0};
+    JPH::TempAllocatorImpl *m_tempAllocator = nullptr;
+    JPH::JobSystemThreadPool *m_jobSystem = nullptr;
     bool m_initialized = false;
 };
 
