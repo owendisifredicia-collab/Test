@@ -1,7 +1,7 @@
 name: Build GTA4 Ragdoll with Jolt Physics
 on:
   push:
-    branches: [gta4-ragdoll-jolt, gta4-ragdoll-foundation]
+    branches: [gta4-ragdoll-jolt, gta4-ragdoll-foundation, gta4-ragdoll-grounding]
   workflow_dispatch:
 permissions:
   contents: read
