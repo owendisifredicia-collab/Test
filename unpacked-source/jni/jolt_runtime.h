@@ -50,7 +50,7 @@ class World final {
 public:
     bool Initialize(float gravityZ) {
         if (m_initialized) {
-            m_system.SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
+            m_system->SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
             return true;
         }
 
@@ -68,11 +68,12 @@ public:
             return false;
         }
 
-        m_system.Init(256, 0, 1024, 1024,
+        m_system = new JPH::PhysicsSystem();
+        m_system->Init(256, 0, 1024, 1024,
                       m_broadPhaseLayers,
                       m_objectVsBroadPhaseFilter,
                       m_objectLayerPairFilter);
-        m_system.SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
+        m_system->SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
         m_initialized = true;
         JOLT_LOGI("Jolt Physics 5.7.0 initialized (ARM64, single threaded)");
         return true;
@@ -80,34 +81,34 @@ public:
 
     void SetGravity(float gravityZ) {
         if (m_initialized)
-            m_system.SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
+            m_system->SetGravity(JPH::Vec3(0.0f, 0.0f, -gravityZ));
     }
 
     void SetSolverIterations(int iterations) {
         if (!m_initialized) return;
         const int clamped = iterations < 2 ? 2 : (iterations > 16 ? 16 : iterations);
-        JPH::PhysicsSettings settings = m_system.GetPhysicsSettings();
+        JPH::PhysicsSettings settings = m_system->GetPhysicsSettings();
         settings.mNumVelocitySteps = static_cast<JPH::uint>(clamped);
         settings.mNumPositionSteps = static_cast<JPH::uint>(clamped < 6 ? 2 : clamped / 3);
-        m_system.SetPhysicsSettings(settings);
+        m_system->SetPhysicsSettings(settings);
     }
 
     bool Step(float dt) {
         if (!m_initialized || !m_tempAllocator || !m_jobSystem ||
             !(dt > 0.0f) || dt > 0.08f)
             return false;
-        const JPH::EPhysicsUpdateError errors = m_system.Update(dt, 1, m_tempAllocator, m_jobSystem);
+        const JPH::EPhysicsUpdateError errors = m_system->Update(dt, 1, m_tempAllocator, m_jobSystem);
         return errors == JPH::EPhysicsUpdateError::None;
     }
 
-    JPH::PhysicsSystem &GetSystem() { return m_system; }
+    JPH::PhysicsSystem &GetSystem() { return *m_system; }
     bool IsInitialized() const { return m_initialized; }
 
 private:
     BroadPhaseLayers m_broadPhaseLayers{};
     ObjectVsBroadPhaseFilter m_objectVsBroadPhaseFilter{};
     ObjectLayerPairFilter m_objectLayerPairFilter{};
-    JPH::PhysicsSystem m_system{};
+    JPH::PhysicsSystem *m_system = nullptr;
     JPH::TempAllocatorImpl *m_tempAllocator = nullptr;
     JPH::JobSystemSingleThreaded *m_jobSystem = nullptr;
     bool m_initialized = false;

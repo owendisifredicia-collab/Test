@@ -390,7 +390,15 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     if (!FindSkeleton(ped, atomic, hierarchy)) return false;
     RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!matrices) return false;
-    if (!gta4jolt::GetWorld().IsInitialized()) return false;
+    auto &world = gta4jolt::GetWorld();
+    if (!world.IsInitialized()) {
+        LOGI("Initializing Jolt on first ragdoll activation");
+        if (!world.Initialize(g_cfg.gravity)) {
+            LOGW("Jolt initialization failed");
+            return false;
+        }
+        world.SetSolverIterations(g_cfg.solverIterations);
+    }
 
     ragdoll::Vec3 positions[kBoneCount]{};
     bool present[kBoneCount]{};
@@ -934,12 +942,6 @@ ON_MOD_LOAD() {
         LOGW("AML interface tidak tersedia");
         return;
     }
-    if (!gta4jolt::GetWorld().Initialize(g_cfg.gravity)) {
-        LOGW("Jolt physics initialization failed; ragdoll hooks were not installed");
-        return;
-    }
-    gta4jolt::GetWorld().SetSolverIterations(g_cfg.solverIterations);
-
     // Render-before runs after the game's pose update and immediately before skinning/draw.
     // Writing here prevents the same frame's animation update from overwriting the ragdoll pose.
     Events::pedRenderEvent.before += [](CPed* ped) {
