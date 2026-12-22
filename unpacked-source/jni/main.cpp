@@ -16,6 +16,7 @@
 #include <aml-psdk/renderware/RpSkin.h>
 
 #include "ragdoll_solver.h"
+#include "ragdoll_hanim.h"
 #include "ragdoll_anatomy.h"
 #include "diagnostics.h"
 #include "jolt_runtime.h"
@@ -43,8 +44,6 @@ namespace {
 constexpr int kMaxActivePeds = 8;
 constexpr int kBoneCount = 25;
 constexpr int kMaxHAnimNodes = 128;
-constexpr uint32_t kHAnimPushParent = 0x2;
-constexpr uint32_t kHAnimPopParent = 0x1;
 
 struct Config {
     bool enabled = true;
@@ -102,7 +101,8 @@ struct BoneDef {
     int parent;
 };
 
-// GTASA ePedBones tags. The graph is a compact subset of the stock 32-bone ped rig.
+// GTA SA ePedBones tags in physics-body order. The parent column is reference-only;
+// runtime parent links are derived from each ped DFF HAnim hierarchy.
 constexpr BoneDef kBones[kBoneCount] = {
     {2, -1},  // pelvis
     {3, 0}, {4, 1}, {5, 2}, {6, 3}, {7, 4}, {8, 5},
@@ -166,6 +166,9 @@ struct RagdollContext {
     float pendingStrength = 0.0f;
     float pendingLift = 0.0f;
     int boneIndex[kBoneCount]{};
+    int boneNodeEntry[kBoneCount]{};
+    int boneParent[kBoneCount]{};
+    int hAnimMatrixIndex[kMaxHAnimNodes]{};
     int hAnimParent[kMaxHAnimNodes]{};
     int hAnimSubtreeEnd[kMaxHAnimNodes]{};
     int hAnimCount = 0;
@@ -422,36 +425,25 @@ static bool FindSkeleton(CPed* ped, RpAtomic*& atomic, RpHAnimHierarchy*& hierar
     return RpHAnimHierarchyGetMatrixArray(hierarchy) != nullptr;
 }
 
-static int FindBoneTag(RpHAnimHierarchy* hierarchy, int tag) {
+static int FindBoneEntry(RpHAnimHierarchy* hierarchy, int tag) {
     if (!hierarchy || !hierarchy->pNodeInfo) return -1;
-    for (int i = 0; i < hierarchy->numNodes; ++i)
-        if (hierarchy->pNodeInfo[i].nodeID == tag) return i;
-    return -1;
+    int found = -1;
+    for (int entry = 0; entry < hierarchy->numNodes; ++entry) {
+        if (hierarchy->pNodeInfo[entry].nodeID != tag) continue;
+        if (found >= 0) return -2;
+        found = entry;
+    }
+    return found;
 }
 
-static void BuildHierarchyTree(RpHAnimHierarchy* hierarchy, RagdollContext& context) {
+static bool BuildHierarchyTree(RpHAnimHierarchy* hierarchy, RagdollContext& context) {
+    if (!hierarchy || !hierarchy->pNodeInfo ||
+        hierarchy->numNodes <= 0 || hierarchy->numNodes > kMaxHAnimNodes)
+        return false;
     context.hAnimCount = hierarchy->numNodes;
-    int stack[kMaxHAnimNodes];
-    int stackSize = 0;
-    int currentParent = -1;
-    for (int i = 0; i < hierarchy->numNodes; ++i) {
-        const int flags = hierarchy->pNodeInfo[i].flags;
-        context.hAnimParent[i] = currentParent;
-        context.hAnimSubtreeEnd[i] = i;
-        if (flags & kHAnimPushParent) {
-            if (stackSize < kMaxHAnimNodes) stack[stackSize++] = currentParent;
-        }
-        if (flags & kHAnimPopParent) {
-            currentParent = stackSize > 0 ? stack[--stackSize] : -1;
-        } else {
-            currentParent = i;
-        }
-    }
-    for (int i = context.hAnimCount - 1; i >= 0; --i) {
-        const int parent = context.hAnimParent[i];
-        if (parent >= 0 && parent < context.hAnimCount && context.hAnimSubtreeEnd[i] > context.hAnimSubtreeEnd[parent])
-            context.hAnimSubtreeEnd[parent] = context.hAnimSubtreeEnd[i];
-    }
+    return ragdoll_hanim::BuildHierarchyMap(
+        hierarchy->pNodeInfo, hierarchy->numNodes, kMaxHAnimNodes,
+        context.hAnimMatrixIndex, context.hAnimParent, context.hAnimSubtreeEnd);
 }
 
 static JPH::Vec3 ToJoltVector(ragdoll::Vec3 v) {
@@ -481,6 +473,11 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     if (!FindSkeleton(ped, atomic, hierarchy)) return false;
     RwMatrix* matrices = RpHAnimHierarchyGetMatrixArray(hierarchy);
     if (!matrices) return false;
+    if (!BuildHierarchyTree(hierarchy, context)) {
+        ragdoll_diag::Write("invalid HAnim node/matrix hierarchy: model=%d nodes=%d",
+                            ped->m_nModelIndex, hierarchy->numNodes);
+        return false;
+    }
     auto &world = gta4jolt::GetWorld();
     if (!world.IsInitialized()) {
         ragdoll_diag::Write("Initializing Jolt on first ragdoll activation");
@@ -495,9 +492,16 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     bool present[kBoneCount]{};
     float floorZ = 1.0e9f;
     for (int i = 0; i < kBoneCount; ++i) {
-        context.boneIndex[i] = FindBoneTag(hierarchy, kBones[i].tag);
-        const int matrixIndex = context.boneIndex[i];
+        const int nodeEntry = FindBoneEntry(hierarchy, kBones[i].tag);
+        if (nodeEntry < 0 || nodeEntry >= context.hAnimCount) {
+            ragdoll_diag::Write("required or unique DFF bone tag unavailable: model=%d tag=%d",
+                                ped->m_nModelIndex, kBones[i].tag);
+            return false;
+        }
+        const int matrixIndex = context.hAnimMatrixIndex[nodeEntry];
         if (matrixIndex < 0 || matrixIndex >= hierarchy->numNodes) return false;
+        context.boneNodeEntry[i] = nodeEntry;
+        context.boneIndex[i] = matrixIndex;
         positions[i] = ToVec(matrices[matrixIndex].pos);
         present[i] = ragdoll::Finite(positions[i]);
         if (!present[i]) return false;
@@ -505,6 +509,26 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
             floorZ = positions[i].z;
     }
     if (floorZ == 1.0e9f) return false;
+    if (!ragdoll_hanim::BuildBoneParentMap(
+            context.boneNodeEntry, kBoneCount, context.hAnimParent,
+            context.hAnimCount, context.boneParent)) {
+        ragdoll_diag::Write("DFF physical bone ancestry unsupported: model=%d",
+                            ped->m_nModelIndex);
+        return false;
+    }
+    for (int i = 0; i < kBoneCount; ++i) {
+        const int directParentEntry = context.hAnimParent[context.boneNodeEntry[i]];
+        const int directParentTag = directParentEntry >= 0
+            ? hierarchy->pNodeInfo[directParentEntry].nodeID : -1;
+        const int physicalParentTag = context.boneParent[i] >= 0
+            ? kBones[context.boneParent[i]].tag : -1;
+        const int expectedParentTag = kBones[i].parent >= 0
+            ? kBones[kBones[i].parent].tag : -1;
+        ragdoll_diag::Write(
+            "DFF rig map: model=%d tag=%d entry=%d matrix=%d directParentTag=%d physicalParentTag=%d expectedParentTag=%d",
+            ped->m_nModelIndex, kBones[i].tag, context.boneNodeEntry[i],
+            context.boneIndex[i], directParentTag, physicalParentTag, expectedParentTag);
+    }
 
     const float entityHeading = ped->m_placement.m_fHeading;
     const CVector entityPosition = ped->GetPosition();
@@ -529,7 +553,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
     for (int i = 0; i < kBoneCount; ++i) {
         char jointName[24];
         std::snprintf(jointName, sizeof(jointName), "SA_Bone_%02d", i);
-        skeleton->AddJoint(jointName, kBones[i].parent);
+        skeleton->AddJoint(jointName, context.boneParent[i]);
     }
     skeleton->CalculateParentJointIndices();
 
@@ -569,7 +593,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
             continue;
         }
 
-        const int parent = kBones[i].parent;
+        const int parent = context.boneParent[i];
         if (parent < 0 || !present[parent]) return false;
         const ragdoll::Vec3 segment = ragdoll::Sub(positions[i], positions[parent]);
         const float length = ragdoll::Length(segment);
@@ -647,7 +671,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         auto* constraint = static_cast<JPH::SwingTwistConstraint*>(
             context.joltRagdoll->GetConstraint(constraintIndex));
         if (!constraint) continue;
-        const int parent = kBones[i].parent;
+        const int parent = context.boneParent[i];
         const JPH::Quat parentRotation = bodyInterface.GetRotation(
             context.joltRagdoll->GetBodyID(parent));
         const JPH::Quat childRotation = bodyInterface.GetRotation(
@@ -656,7 +680,6 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         constraint->SetSwingMotorState(JPH::EMotorState::Off);
         constraint->SetTwistMotorState(JPH::EMotorState::Off);
     }
-    BuildHierarchyTree(hierarchy, context);
     context.clump = ped->m_pRwClump;
     context.hierarchy = hierarchy;
     context.modelIndex = ped->m_nModelIndex;
@@ -664,7 +687,7 @@ static bool InitializeRagdoll(CPed* ped, RagdollContext& context) {
         if (i == 0) {
             context.previousBodyPosition[i] = positions[i];
         } else {
-            const int parent = kBones[i].parent;
+            const int parent = context.boneParent[i];
             context.previousBodyPosition[i] = ragdoll::Mul(
                 ragdoll::Add(positions[parent], positions[i]), 0.5f);
         }
@@ -680,7 +703,8 @@ static ragdoll::Vec3 RotateVector(ragdoll::Vec3 value, ragdoll::Vec3 axis, float
                         ragdoll::Mul(axis, ragdoll::Dot(axis, value) * (1.0f - cosine)));
 }
 
-static void RotateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtreeEnd,
+static void RotateHierarchySubtree(RwMatrix* matrices, const RagdollContext& context,
+                                   int rootEntry, int subtreeEndEntry,
                                    ragdoll::Vec3 pivot, ragdoll::Vec3 from, ragdoll::Vec3 to,
                                    float blend) {
     if (!(blend > 0.0001f)) return;
@@ -707,8 +731,10 @@ static void RotateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtre
     const float angle = std::atan2(sine, cosine) * blend;
     cosine = std::cos(angle);
     sine = std::sin(angle);
-    for (int i = rootIndex; i <= subtreeEnd; ++i) {
-        RwMatrix& matrix = matrices[i];
+    for (int entry = rootEntry; entry <= subtreeEndEntry; ++entry) {
+        const int matrixIndex = context.hAnimMatrixIndex[entry];
+        if (matrixIndex < 0 || matrixIndex >= context.hAnimCount) continue;
+        RwMatrix& matrix = matrices[matrixIndex];
         const ragdoll::Vec3 right = RotateVector(ToVec(matrix.right), axis, cosine, sine);
         const ragdoll::Vec3 up = RotateVector(ToVec(matrix.up), axis, cosine, sine);
         const ragdoll::Vec3 at = RotateVector(ToVec(matrix.at), axis, cosine, sine);
@@ -720,12 +746,16 @@ static void RotateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtre
     }
 }
 
-static void TranslateHierarchySubtree(RwMatrix* matrices, int rootIndex, int subtreeEnd,
+static void TranslateHierarchySubtree(RwMatrix* matrices, const RagdollContext& context,
+                                      int rootEntry, int subtreeEndEntry,
                                       ragdoll::Vec3 delta) {
-    if (rootIndex < 0 || subtreeEnd < rootIndex) return;
-    for (int i = rootIndex; i <= subtreeEnd; ++i) {
-        const ragdoll::Vec3 position = ragdoll::Add(ToVec(matrices[i].pos), delta);
-        matrices[i].pos = ToRw(position);
+    if (rootEntry < 0 || subtreeEndEntry < rootEntry ||
+        subtreeEndEntry >= context.hAnimCount) return;
+    for (int entry = rootEntry; entry <= subtreeEndEntry; ++entry) {
+        const int matrixIndex = context.hAnimMatrixIndex[entry];
+        if (matrixIndex < 0 || matrixIndex >= context.hAnimCount) continue;
+        const ragdoll::Vec3 position = ragdoll::Add(ToVec(matrices[matrixIndex].pos), delta);
+        matrices[matrixIndex].pos = ToRw(position);
     }
 }
 
@@ -1035,11 +1065,16 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
     // at the vanilla animation's old positions, which made the body look
     // detached and non-human while the physics links moved elsewhere.
     const int pelvisIndex = context.boneIndex[0];
-    if (pelvisIndex >= 0 && pelvisIndex < context.hAnimCount && blend > 0.0001f) {
+    const int pelvisEntry = context.boneNodeEntry[0];
+    if (pelvisIndex >= 0 && pelvisIndex < context.hAnimCount &&
+        pelvisEntry >= 0 && pelvisEntry < context.hAnimCount && blend > 0.0001f) {
         ragdoll::Vec3 rootDelta = ragdoll::Sub(simulated[0], ToVec(matrices[pelvisIndex].pos));
         rootDelta = ragdoll::Mul(rootDelta, blend);
-        for (int node = 0; node < context.hAnimCount; ++node) {
-            matrices[node].pos = ToRw(ragdoll::Add(ToVec(matrices[node].pos), rootDelta));
+        for (int entry = 0; entry < context.hAnimCount; ++entry) {
+            const int matrixIndex = context.hAnimMatrixIndex[entry];
+            if (matrixIndex < 0 || matrixIndex >= context.hAnimCount) continue;
+            matrices[matrixIndex].pos =
+                ToRw(ragdoll::Add(ToVec(matrices[matrixIndex].pos), rootDelta));
         }
     }
 
@@ -1051,7 +1086,7 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
         const int spineIndex = context.boneIndex[1];
         const int leftHipIndex = context.boneIndex[17];
         const int rightHipIndex = context.boneIndex[21];
-        const int pelvisEnd = context.hAnimSubtreeEnd[pelvisIndex];
+        const int pelvisEnd = context.hAnimSubtreeEnd[pelvisEntry];
         if (spineIndex >= 0 && leftHipIndex >= 0 && rightHipIndex >= 0 &&
             spineIndex < context.hAnimCount && leftHipIndex < context.hAnimCount &&
             rightHipIndex < context.hAnimCount) {
@@ -1059,7 +1094,7 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
             const ragdoll::Vec3 currentUp = ragdoll::Sub(
                 ToVec(matrices[spineIndex].pos), pivot);
             const ragdoll::Vec3 targetUp = ragdoll::Sub(simulated[1], simulated[0]);
-            RotateHierarchySubtree(matrices, pelvisIndex, pelvisEnd,
+            RotateHierarchySubtree(matrices, context, pelvisEntry, pelvisEnd,
                                    pivot, currentUp, targetUp, blend);
 
             const ragdoll::Vec3 currentSide = ragdoll::Sub(
@@ -1070,7 +1105,7 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
                 currentSide, ragdoll::Mul(up, ragdoll::Dot(currentSide, up)));
             const ragdoll::Vec3 targetSidePlane = ragdoll::Sub(
                 targetSide, ragdoll::Mul(up, ragdoll::Dot(targetSide, up)));
-            RotateHierarchySubtree(matrices, pelvisIndex, pelvisEnd,
+            RotateHierarchySubtree(matrices, context, pelvisEntry, pelvisEnd,
                                    pivot, currentSidePlane, targetSidePlane, blend);
         }
     }
@@ -1079,20 +1114,23 @@ static void ApplyRagdollPose(RagdollContext& context, float blend) {
     // Each child subtree is swung toward the simulated link, then translated
     // so the child joint lands on its actual Jolt position.
     for (int i = 1; i < kBoneCount; ++i) {
-        const int parentBone = kBones[i].parent;
+        const int parentBone = context.boneParent[i];
         if (parentBone < 0) continue;
         const int parentIndex = context.boneIndex[parentBone];
         const int childIndex = context.boneIndex[i];
-        if (parentIndex < 0 || childIndex < 0 ||
-            childIndex >= context.hAnimCount || parentIndex >= context.hAnimCount) continue;
+        const int childEntry = context.boneNodeEntry[i];
+        if (parentIndex < 0 || childIndex < 0 || childEntry < 0 ||
+            childIndex >= context.hAnimCount || parentIndex >= context.hAnimCount ||
+            childEntry >= context.hAnimCount) continue;
         const ragdoll::Vec3 pivot = ToVec(matrices[parentIndex].pos);
         const ragdoll::Vec3 from = ragdoll::Sub(ToVec(matrices[childIndex].pos), pivot);
         const ragdoll::Vec3 to = ragdoll::Sub(simulated[i], simulated[parentBone]);
-        const int subtreeEnd = context.hAnimSubtreeEnd[childIndex];
-        RotateHierarchySubtree(matrices, childIndex, subtreeEnd, pivot, from, to, blend);
+        const int subtreeEnd = context.hAnimSubtreeEnd[childEntry];
+        RotateHierarchySubtree(matrices, context, childEntry, subtreeEnd,
+                               pivot, from, to, blend);
         const ragdoll::Vec3 childDelta = ragdoll::Mul(
             ragdoll::Sub(simulated[i], ToVec(matrices[childIndex].pos)), blend);
-        TranslateHierarchySubtree(matrices, childIndex, subtreeEnd, childDelta);
+        TranslateHierarchySubtree(matrices, context, childEntry, subtreeEnd, childDelta);
     }
 }
 

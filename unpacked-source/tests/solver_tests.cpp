@@ -1,5 +1,6 @@
 #include "../jni/ragdoll_solver.h"
 #include "../jni/ragdoll_anatomy.h"
+#include "../jni/ragdoll_hanim.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -8,6 +9,66 @@
 using namespace ragdoll;
 
 static float DegToRad(float degrees) { return degrees * kPi / 180.0f; }
+
+struct MockHAnimNode {
+    int nodeID;
+    int nodeIndex;
+    int flags;
+};
+
+static void TestDffHierarchyMapping() {
+    const MockHAnimNode nodes[4] = {
+        {2, 2, static_cast<int>(ragdoll_hanim::kPushParentMatrix)},
+        {3, 0, static_cast<int>(ragdoll_hanim::kPushParentMatrix)},
+        {99, 3, static_cast<int>(ragdoll_hanim::kPopParentMatrix)},
+        {21, 1, static_cast<int>(ragdoll_hanim::kPopParentMatrix)}
+    };
+    int matrixIndex[4]{};
+    int parentEntry[4]{};
+    int subtreeEnd[4]{};
+    assert(ragdoll_hanim::BuildHierarchyMap(
+        nodes, 4, 4, matrixIndex, parentEntry, subtreeEnd));
+    const int expectedMatrix[4] = {2, 0, 3, 1};
+    const int expectedParent[4] = {-1, 0, 1, 0};
+    const int expectedEnd[4] = {3, 2, 2, 3};
+    for (int i = 0; i < 4; ++i) {
+        assert(matrixIndex[i] == expectedMatrix[i]);
+        assert(parentEntry[i] == expectedParent[i]);
+        assert(subtreeEnd[i] == expectedEnd[i]);
+    }
+
+    const int ancestry[8] = {-1, 0, 1, 2, 1, 4, 1, 6};
+    const int selectedEntries[5] = {1, 3, 4, 5, 7};
+    int physicalParents[5]{};
+    assert(ragdoll_hanim::BuildBoneParentMap(
+        selectedEntries, 5, ancestry, 8, physicalParents));
+    const int expectedPhysicalParents[5] = {-1, 0, 0, 2, 0};
+    for (int i = 0; i < 5; ++i)
+        assert(physicalParents[i] == expectedPhysicalParents[i]);
+}
+
+static void TestInvalidDffHierarchyRejected() {
+    int matrixIndex[3]{};
+    int parentEntry[3]{};
+    int subtreeEnd[3]{};
+    const MockHAnimNode duplicateIndex[3] = {
+        {2, 0, 0}, {3, 0, 0}, {4, 2, 0}
+    };
+    assert(!ragdoll_hanim::BuildHierarchyMap(
+        duplicateIndex, 3, 3, matrixIndex, parentEntry, subtreeEnd));
+
+    const MockHAnimNode unclosedParent[2] = {
+        {2, 0, static_cast<int>(ragdoll_hanim::kPushParentMatrix)}, {3, 1, 0}
+    };
+    assert(!ragdoll_hanim::BuildHierarchyMap(
+        unclosedParent, 2, 3, matrixIndex, parentEntry, subtreeEnd));
+
+    const MockHAnimNode popWithoutPush[1] = {
+        {2, 0, static_cast<int>(ragdoll_hanim::kPopParentMatrix)}
+    };
+    assert(!ragdoll_hanim::BuildHierarchyMap(
+        popWithoutPush, 1, 3, matrixIndex, parentEntry, subtreeEnd));
+}
 
 static float BendAngle(const Vec3& a, const Vec3& b, const Vec3& c) {
     const Vec3 incoming = Normalize(Sub(b, a));
@@ -182,6 +243,8 @@ static void TestInvalidInputs() {
 }
 
 int main() {
+    TestDffHierarchyMapping();
+    TestInvalidDffHierarchyRejected();
     TestAnatomicalMassProfile();
     TestWeightedBoneConstraintsAndFloor();
     TestInverseMassDistribution();
